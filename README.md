@@ -25,6 +25,7 @@
 | 🎯 **内容自适应画质** | 按动画/真人 × SD/HD/4K × 帧率自动挂载 Anime4K / ArtCNN / FSRCNNX / SSimSuperRes 超分组，掉帧自动降档，HDR 与直播源自动避让 |
 | 💬 **全网弹幕** | uosc_danmaku：弹幕搜索/自动加载/自动关联剧集，B 站与爱腾优源，b23.tv 短链直连，屏蔽词管理菜单改词即时生效，overlay 高刷渲染 |
 | 🔍 **在线中文字幕** | ASSRT 射手网 + Wyzie(TMDb) 双源搜索，AI 本地生成字幕（whisper），自动对时 |
+| 🌐 **AI 字幕翻译** | OpenAI-compatible 引擎，ASS 标签保护、逐批进度、本地缓存，生成双语/目标语言新文件，原字幕不动 |
 | 🎛️ **可视化均衡器** | 10 段 EQ 图形化拖拽，14 种预设，配置持久化；与比特流直通模式互锁 |
 | 🌐 **360° 全景视频** | mpv360 全套：等距柱状/双鱼眼/EAC 投影，键鼠自由视角 |
 | 🖱️ **统一右键菜单** | `dyn_menu + uosc` 深度定制，十余个分类全部带中文菜单注解，档位勾选态可视化 |
@@ -577,6 +578,7 @@ uosc 快捷键面板由 `CTRL+ALT+u` 打开，界面开关由
 | `sub-wyzie.lua` | Wyzie 在线字幕搜索：文件名 → TMDb 匹配 → 下载挂载，需自行申请免费 API key |
 | `autosubsync/` | 字幕同步菜单和同步处理 |
 | `sub-fastwhisper.lua` | 使用本地 Whisper 生成字幕 |
+| `sub-translate.lua` | AI 字幕翻译：调用 `subtitle-translation/` Python 引擎，SRT/ASS 标签保护 + 逐批进度 + 本地缓存，生成 `<名字>.<语言>.<后缀>` 新文件，原字幕不动；密钥放 `files/subtitle-translation/credentials.txt`，配置见 `script-opts/subtitle_translation.conf` 与 `docs/features/SUBTITLE-TRANSLATION.md` |
 | `sub_export.lua` | 导出当前内封字幕 |
 | `uosc-subtitle-lines.lua` | 在 uosc 中查看字幕行内容 |
 | `mute-on-specific-subtitle-words.js` | 根据指定字幕词语切换静音 |
@@ -611,7 +613,10 @@ uosc 快捷键面板由 `CTRL+ALT+u` 打开，界面开关由
 | 脚本 | 功能 |
 | --- | --- |
 | `uosc` 流质量菜单 | `CTRL+F` 选择在线视频清晰度（OpenSubtitles 下载也内置于 uosc 字幕菜单） |
-| `simple-mpv-webui/` | 提供浏览器控制界面，端口由 `script-opts/webui.conf` 决定 |
+| `online-download.lua` | yt-dlp 下载任务管理（`CTRL+ALT+w`）：顺序队列/取消/进度 OSD/归档防重，uosc 任务面板（`下载任务面板` 菜单），与在线播放分离；配置见 `script-opts/online_download.conf` 与 `docs/features/DOWNLOAD-MANAGER.md` |
+| `webdav-browser.lua` | WebDAV 目录浏览与播放（`CTRL+ALT+e`）：PROPFIND 枚举、TLS 默认校验、凭据走请求头不进 URL/历史；见 `docs/features/NETWORK-SOURCES.md` |
+| `jellyfin.lua` | Jellyfin 媒体库浏览与播放（`CTRL+ALT+j`）：媒体库/条目/剧集菜单、Direct Play、可选进度回报；见 `docs/features/MEDIA-SERVICES.md` |
+| `simple-mpv-webui/` | 提供浏览器控制界面，端口由 `script-opts/webui.conf` 决定（默认仅监听本机回环地址） |
 | `trakt-scrobble/` | Trakt 搜索和播放记录同步 |
 | `sponsorblock` 相关脚本 | 跳过已标记的赞助商片段 |
 | `trackselect.lua` | 按语言或元数据辅助选择音轨 |
@@ -813,6 +818,10 @@ profile：着色器配置组（`[动画]`、`[AnimeJaNai]` 等）用 `glsl-shade
 | `Y` | 切换字幕选择脚本 |
 | `CTRL+f` | 使用 ASSRT 搜索字幕 |
 | `ALT+F` | 使用 Wyzie 搜索字幕（需 API key） |
+| `CTRL+ALT+n` | AI 翻译当前外挂字幕（进行中再按取消，需配置 API 密钥） |
+| `CTRL+ALT+w` | 下载当前网络流 URL（本地文件时读剪贴板；任务队列见下载管理） |
+| `CTRL+ALT+e` | WebDAV 目录浏览（需配置 server_url 与凭据文件） |
+| `CTRL+ALT+j` | Jellyfin 媒体库浏览（需配置 server_url 与 Token 文件） |
 | `CTRL+m` | 打开字幕同步菜单 |
 | `CTRL+M` | 打开字幕内容菜单 |
 | `ALT+m` | 导出当前内封字幕 |
@@ -1160,8 +1169,10 @@ macOS 侧只有 `cocoa + VideoToolbox`：`platform.conf` 的 `[platform-macos]` 
   GPU / CPU 使用率，建议按片源和设备性能选择。
 - `ytdl-raw-options-append=cookies-from-browser=Firefox` 需要 Firefox cookies
   可访问，并且不应把浏览器 cookies 文件复制进仓库。
-- WebUI 会监听由 `script-opts/webui.conf` 指定的地址和端口。若监听在局域网
-  地址，应确认防火墙和访问权限。
+- WebUI 默认只监听本机回环地址（`bind_address=127.0.0.1`，本地补丁，上游默认
+  `0.0.0.0` 全网卡无认证）。需要局域网访问时在 `script-opts/webui.conf` 改
+  `bind_address=0.0.0.0` 并强烈建议同时配置 `htpasswd_path` 认证；此时应确认
+  防火墙和访问权限。
 - `cache/`、`files/` 和 `.manager/` 是运行时目录，已在 `.gitignore` 中排除。
 - 字体、ICC、着色器和脚本属于配置的一部分，克隆后不要只复制 `mpv.conf`。
 - 修改 `uosc` 时应优先手动比较上游变化；不要对当前定制目录直接执行上游整体覆盖。

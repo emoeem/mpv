@@ -233,11 +233,38 @@ local function render()
     overlay:update()
 end
 
+-- 采样快照发布到 user-data（供 content-adaptive 热降档等消费方读取）。
+-- 只在本覆盖层可见采样时发布；消费者必须自带兜底采样（当前 content-adaptive 已有）。
+local function publish_metrics()
+    local ct = cpu_temp()
+    local at = amd_gpu_temp()
+    local gpu_temp, gpu_util, gpu_power, gpu_limit, source
+    if type(nvidia_cache) == 'table' then
+        gpu_temp, gpu_util = nvidia_cache.temp, nvidia_cache.util
+        gpu_power, gpu_limit = nvidia_cache.power, nvidia_cache.limit
+        source = 'nvidia'
+    elseif at then
+        gpu_temp, source = at, 'amdgpu'
+    else
+        source = 'none'
+    end
+    mp.set_property_native('user-data/system-monitor', {
+        gpu_temp = gpu_temp,
+        gpu_util = gpu_util,
+        gpu_power = gpu_power,
+        gpu_limit = gpu_limit,
+        gpu_source = source,
+        cpu_temp = ct,
+        updated = mp.get_time(),
+    })
+end
+
 local function tick()
     if not visible then return end
     if o.show_gpu and nvidia_cache == nil then
         query_nvidia()
     end
+    publish_metrics()
     render()
 end
 

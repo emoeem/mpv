@@ -1154,6 +1154,7 @@ local function start_ambiguous_bar_followup(file_generation)
 
     local probes = {}
     local no_bar_samples = 0
+    local fail_count = 0
 
     local function commit(insets, reason)
         if file_generation ~= state.file_generation or not state.loaded
@@ -1186,12 +1187,33 @@ local function start_ambiguous_bar_followup(file_generation)
             or state.bar_anchor_locked or remaining <= 0 then
             return
         end
+        -- 首帧门控: VO 未就绪时 screenshot-raw 必失败并刷
+        -- 「No frames available」日志 (4K 网络流首帧窗口可达数秒),
+        -- 推迟重试且不消耗采样预算
+        -- estimated-vf-fps > 0 = 首帧已被 VO 展示 (vo-configured/video-params 都会
+        -- 先于首帧翻转, 实机 4K 流实测); 该值非零前 screenshot-raw 必失败。
+        if not (mp.get_property_bool('vo-configured', false)
+            and ((mp.get_property_number('estimated-vf-fps', 0) or 0) > 0
+                or (mp.get_property_bool('pause', false)
+                    and mp.get_property('time-pos') ~= nil))) then
+            schedule('bar-sample-wait', 0.5, request_sample)
+            return
+        end
         remaining = remaining - 1
         local ok, request = pcall(mp.command_native_async, {
             name = 'screenshot-raw', flags = 'video', format = 'bgr0',
         }, function(success, frame)
             state.bar_request = nil
             if file_generation ~= state.file_generation or not state.loaded then return end
+            -- configure→首帧 子间隙内可能失败: 不消耗预算, 推迟重试
+            if not success then
+                fail_count = fail_count + 1
+                if fail_count <= 40 then
+                    remaining = math.min(remaining + 1, 5)
+                    schedule('bar-sample-retry', 0.5, request_sample)
+                end
+                return
+            end
             if success then
                 local insets, meaningful = logo_bounds.detect(frame, o.encoded_bar_threshold)
                 if meaningful then
@@ -1274,6 +1296,7 @@ local function prepare_display_after_frame(reason)
         local completed = false
         local probes = {}
         local no_bar_samples = 0
+        local fail_count = 0
         local sample_count = clamp(math.floor(tonumber(o.encoded_bar_samples) or 3), 1, 5)
         local sample_interval = clamp(tonumber(o.encoded_bar_sample_interval) or 0.22, 0.05, 0.75)
         local function finish(suffix)
@@ -1293,10 +1316,26 @@ local function prepare_display_after_frame(reason)
 
         local function request_sample(index)
             if completed or file_generation ~= state.file_generation or not state.loaded then return end
+            -- 首帧门控: 同上, VO 未就绪时推迟采样 (不触发必败的 screenshot-raw)
+            if not (mp.get_property_bool('vo-configured', false)
+            and ((mp.get_property_number('estimated-vf-fps', 0) or 0) > 0
+                or (mp.get_property_bool('pause', false)
+                    and mp.get_property('time-pos') ~= nil))) then
+                schedule('bar-sample-wait', 0.5, function() request_sample(index) end)
+                return
+            end
             local ok, request = pcall(mp.command_native_async, {
                 name = 'screenshot-raw', flags = 'video', format = 'bgr0',
             }, function(success, frame)
                 if completed then return end
+                -- 同上: configure→首帧 子间隙失败不消耗采样次数, 推迟重试
+                if not success then
+                    fail_count = fail_count + 1
+                    if fail_count <= 40 then
+                        schedule('bar-sample-retry', 0.5, function() request_sample(index) end)
+                    end
+                    return
+                end
                 if success then
                     local insets, meaningful = logo_bounds.detect(
                         frame,

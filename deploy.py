@@ -556,7 +556,7 @@ def detect_gpu(runner, system):
 def python_module_info():
     """在当前解释器里探测模块，返回 {name: {'found':bool,'where':str}}。"""
     out = {}
-    for name in ("vapoursynth", "vsmlrt", "tensorrt", "onnxruntime"):
+    for name in ("vapoursynth", "vsmlrt", "tensorrt", "onnxruntime", "k7sfunc"):
         try:
             spec = importlib.util.find_spec(name)
         except (ImportError, ValueError):
@@ -566,6 +566,16 @@ def python_module_info():
             where = spec.origin or ",".join(spec.submodule_search_locations or []) or "built-in"
         out[name] = {"found": bool(spec), "where": where}
     return out
+
+
+def rife_model_dirs(mods):
+    """RIFE 模型常见落点（vsmlrt 首次使用时自动下载，此处只报告现状）。"""
+    home = Path.home()
+    candidates = [home / ".cache" / "vsmlrt"]
+    if mods["vapoursynth"]["found"]:
+        vs_pkg = Path(mods["vapoursynth"]["where"]).parent
+        candidates.append(vs_pkg / "plugins" / "models")
+    return [d for d in candidates if d.is_dir()]
 
 
 def detect_rife():
@@ -586,7 +596,27 @@ def detect_rife():
         evidence_bits.append("vsmlrt.py %s" % ("存在" if vsmlrt_py.is_file() else "缺失（%s）" % plugin_dir))
     else:
         evidence_bits.append("vapoursynth 不可导入")
+    # k7sfunc 是 linux-video-policy.lua 自动准入使用的另一条运行时栈
+    evidence_bits.append("k7sfunc %s" % ("可导入" if mods["k7sfunc"]["found"] else "不可导入"))
     evidence_bits.append("tensorrt %s" % ("可导入" if mods["tensorrt"]["found"] else "不可导入"))
+    evidence_bits.append("onnxruntime %s" % ("可导入" if mods["onnxruntime"]["found"] else "不可导入"))
+    model_dirs = rife_model_dirs(mods)
+    if model_dirs:
+        found_models = []
+        for d in model_dirs:
+            try:
+                found_models.extend(p.name for p in d.iterdir() if "rife" in p.name.lower())
+            except OSError:
+                found_models.append("<目录不可读: %s>" % d)
+        evidence_bits.append(
+            "模型目录 %s（rife 相关：%s）" % (
+                "、".join(str(d) for d in model_dirs),
+                "、".join(sorted(found_models)) if any(not f.startswith("<") for f in found_models)
+                else "暂无（首次使用自动下载）",
+            )
+        )
+    else:
+        evidence_bits.append("模型目录未生成（vsmlrt 首次使用时自动下载）")
     evidence = "；".join(evidence_bits)
 
     have_script = rife_lua.is_file() or ai_lua.is_file()
@@ -603,12 +633,13 @@ def detect_rife():
             evidence,
         )
     if not have_vsmlrt:
+        k7_note = "；k7sfunc 也不可用，linux-video-policy 自动准入同样降级" if not mods["k7sfunc"]["found"] else ""
         return item(
             "rife",
             "RIFE 补帧",
             "degraded",
             "rife.lua 在、vapoursynth 可导入，但 vsmlrt 模块缺失 → 补帧与 AI 超分不可用"
-            "（需 vapoursynth-plugin-mlrt-*-runtime，TensorRT 后端还要求本机 TensorRT）",
+            "（需 vapoursynth-plugin-mlrt-*-runtime，TensorRT 后端还要求本机 TensorRT）%s" % k7_note,
             evidence,
         )
     return item(
@@ -726,6 +757,115 @@ def detect_fonts_repo():
     )
 
 
+def detect_translation_provider():
+    """AI 字幕翻译 Provider 配置探测。只检查存在性, 绝不读取/打印密钥值 (路线图 8.3)。"""
+    cli = REPO / "subtitle-translation" / "cli.py"
+    conf = REPO / "script-opts" / "subtitle_translation.conf"
+    cred = REPO / "files" / "subtitle-translation" / "credentials.txt"
+    env_set = bool(os.environ.get("MPV_SUBTITLE_TRANSLATION_API_KEY"))
+    if not cli.is_file():
+        return item(
+            "subtitle_translation", "AI 字幕翻译", "unavailable",
+            "subtitle-translation/cli.py 不存在, 翻译功能未安装",
+            str(cli), informational=True,
+        )
+    evidence_bits = ["cli.py 存在", "配置 %s" % ("存在" if conf.is_file() else "缺失")]
+    has_key = cred.is_file() or env_set
+    if cred.is_file():
+        evidence_bits.append("凭据文件存在 (值不读取)")
+    if env_set:
+        evidence_bits.append("环境变量已设置 (值不读取)")
+    if not has_key:
+        return item(
+            "subtitle_translation", "AI 字幕翻译", "degraded",
+            "引擎就绪但未配置密钥: 放第一行密钥到 files/subtitle-translation/credentials.txt "
+            "或设 MPV_SUBTITLE_TRANSLATION_API_KEY",
+            "；".join(evidence_bits), informational=True,
+        )
+    return item(
+        "subtitle_translation", "AI 字幕翻译", "available",
+        "引擎、配置、凭据齐备; 实际请求成功率取决于所选 Provider 端点",
+        "；".join(evidence_bits), informational=True,
+    )
+
+
+def detect_file_dialog(runner, system, session):
+    """文件选择器能力（open_dialog.lua 的三平台分支）。"""
+    if system == "Windows":
+        return item(
+            "file_dialog", "文件选择", "unverified",
+            "open_dialog.lua 走 PowerShell 分支（open_dialog.lua:226），未在 Windows 实测",
+            "仓库脚本内 windows 分支",
+        )
+    if system == "Darwin":
+        found = shutil.which("osascript")
+        status = "unverified" if found else "unavailable"
+        return item(
+            "file_dialog", "文件选择", status,
+            "osascript %s（open_dialog.lua:460 darwin 分支，未在 macOS 实测）"
+            % ("在 PATH" if found else "缺失"),
+            "shutil.which('osascript')",
+        )
+    found = [cmd for cmd in ("zenity", "kdialog") if shutil.which(cmd)]
+    if found:
+        return item(
+            "file_dialog", "文件选择", "available",
+            "%s 在 PATH（open_dialog.lua:190 zenity 分支）" % "、".join(found),
+            "shutil.which",
+        )
+    return item(
+        "file_dialog", "文件选择", "degraded",
+        "zenity / kdialog 均不在 PATH；部分对话框功能将降级（mpv 自带 openfile-dialog 仍可用）",
+        "shutil.which",
+    )
+
+
+def detect_network_clients(runner, system):
+    """网络客户端与 TLS 能力（WebDAV/SMB/下载的安全基线证据）。"""
+    if system == "Darwin":
+        return item(
+            "network_clients", "网络客户端", "unverified",
+            "macOS SMB 走系统挂载或 mpv 内建协议，未实测", "—",
+        )
+    bits, evidence = [], []
+    curl = shutil.which("curl")
+    if curl:
+        res = runner.run(["curl", "--version"], timeout=6)
+        first = first_line(res["out"])
+        tls_backend = ""
+        m = re.search(
+            r"(OpenSSL/[^\s)]*|LibreSSL[^\s)]*|GnuTLS[^\s)]*|Schannel[^\s)]*|mbedTLS[^\s)]*|SecureTransport[^\s)]*)",
+            first or "",
+        )
+        if m:
+            tls_backend = m.group(1)
+        version_token = (first.split() or [""])[0]
+        bits.append("curl %s（TLS：%s）" % (version_token or "未知", tls_backend or "未识别"))
+    else:
+        bits.append("curl 缺失（WebDAV/下载辅助能力降级）")
+    smb = shutil.which("smbclient")
+    if smb:
+        bits.append("smbclient 在（Samba 工具可用）")
+    else:
+        bits.append("smbclient 缺失（SMB 浏览若需外部工具则不可用；mpv 内建 smb:// 不受影响）")
+    # FFmpeg 构建里的 smb 协议 (mpv smb:// 直连播放的依据; 毫秒级探测, 不发起真实连接)
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        res = runner.run([ffmpeg, "-hide_banner", "-protocols"], timeout=6)
+        if res["ok"] and re.search(r"^\s+smb\s*$", res["out"], re.M):
+            bits.append("FFmpeg smb 协议在列（mpv smb:// 可直连；实际播放按服务器实测）")
+        else:
+            bits.append("FFmpeg smb 协议不可用（构建未含 libsmbclient，smb:// 无法直连）")
+    wgvfs = os.path.isdir("/run/user/%d/gvfs" % os.getuid()) if system == "Linux" and hasattr(os, "getuid") else False
+    if system == "Linux":
+        bits.append("gvfs 挂载点 %s" % ("存在（可经 gvfs 访问 smb/webdav）" if wgvfs else "未挂载（仅信息项）"))
+    return item(
+        "network_clients", "网络客户端", "available" if curl else "degraded",
+        "；".join(bits), "curl --version / shutil.which",
+        informational=True,
+    )
+
+
 # --------------------------------------------------------------------------
 # 8. 在线媒体 venv
 # --------------------------------------------------------------------------
@@ -834,6 +974,9 @@ def detect_all(runner, system, session, explicit_fonts_dir):
         detect_gpu(runner, system),
         detect_audio(runner, system, ao_list),
         detect_clipboard(system, session),
+        detect_file_dialog(runner, system, session),
+        detect_network_clients(runner, system),
+        detect_translation_provider(),
         detect_tool(runner, "Git", ["git", "--version"], "git"),
         detect_tool(runner, "yt-dlp", ["yt-dlp", "--version"], "ytdlp"),
         detect_tool(runner, "Deno", ["deno", "--version"], "deno"),

@@ -33,6 +33,17 @@ local o = {
     drop_limit = 60,
     degrade_cooldown_s = 60,
     degrade_max = 2,
+    -- 热降档（路线图 Phase 5）：GPU 温度连续 thermal_bad_samples 次超过
+    -- thermal_ceiling → 降一档；回落到 ceiling-hysteresis 以下连续
+    -- thermal_good_samples 次 → 恢复一档。阈值必须按机型调（没有通用安全温度），
+    -- 传感器缺失时保持现状不猜（读 user-data/system-monitor/gpu-temp 优先）。
+    thermal_degrade = 'yes',
+    thermal_ceiling = 90,
+    thermal_hysteresis = 6,
+    thermal_bad_samples = 3,
+    thermal_good_samples = 15,
+    thermal_cooldown_s = 120,
+    thermal_sample_interval_s = 10,
     -- 预设着色器（逗号分隔为一组），可用 ~~ 前缀
     krig = '~~/shaders/igv/KrigBilateral.glsl',
     preset_anime_sd = '~~/shaders/igv/FSRCNNX_x1_16-0-4-1_distort.glsl',
@@ -69,6 +80,14 @@ local state = {
 }
 
 local state_path = mp.command_native({ 'expand-path', '~~/script-opts/content_adaptive_state.json' })
+
+local function read_file_first_line(path)
+    local f = io.open(path, 'r')
+    if not f then return nil end
+    local line = f:read('*l')
+    f:close()
+    return line
+end
 
 local function expand(p)
     return mp.command_native({ 'expand-path', p })
@@ -294,7 +313,11 @@ local function apply(why)
     mp.add_timeout(0.5, function() state.self_write = false end)
     publish()
     if why and why ~= '' then
-        mp.osd_message('内容自适应：' .. detail .. (why == 'degrade' and '\n（掉帧，已自动降档）' or ''), 2)
+        local suffix = why == 'degrade' and '\n（掉帧，已自动降档）'
+            or why == 'thermal' and '\n（GPU 高温，已自动降档）'
+            or why == 'thermal-recover' and '\n（GPU 温度回落，已恢复一档）'
+            or ''
+        mp.osd_message('内容自适应：' .. detail .. suffix, 2)
     end
 end
 
@@ -311,6 +334,112 @@ glsl_observer = function(_, value)
         state.paused = true
         publish()
         mp.osd_message('检测到手动着色器调整\n自动增强本文件暂停，下个文件恢复', 2.5)
+    end
+end
+
+-- ---------------------------------------------------------------- 热降档
+
+-- 温度采样：优先读 system-monitor 发布的 user-data（它可见时已在采），
+-- 缺失时自己低频采样（sysfs amdgpu 免费直读，N 卡走异步 nvidia-smi）。
+local nvidia_temp_cache = false   -- false = 不可用；nil = 尚未采样
+local nvidia_temp_inflight = false
+
+local function read_amd_temp()
+    for c = 0, 4 do
+        if read_file_first_line('/sys/class/drm/card' .. c .. '/device/uevent') then
+            local h = 0
+            while h < 16 do
+                local line = read_file_first_line(
+                    '/sys/class/drm/card' .. c .. '/device/hwmon/hwmon' .. h .. '/temp1_input')
+                local t = line and tonumber(line)
+                if t and t > 0 then return t / 1000 end
+                h = h + 1
+            end
+        end
+    end
+    return nil
+end
+
+local function query_nvidia_temp()
+    if nvidia_temp_inflight or nvidia_temp_cache == false then return end
+    nvidia_temp_inflight = true
+    mp.command_native_async({
+        name = 'subprocess', playback_only = false,
+        capture_stdout = true, capture_stderr = true,
+        args = { 'nvidia-smi', '--query-gpu=temperature.gpu',
+                 '--format=csv,noheader,nounits' },
+    }, function(success, result)
+        nvidia_temp_inflight = false
+        local t = success and type(result) == 'table' and tonumber(result.stdout) or nil
+        nvidia_temp_cache = (t and t > 0 and t < 150) and t or false
+    end)
+end
+
+local function current_gpu_temp()
+    local shared = mp.get_property_native('user-data/system-monitor/gpu-temp')
+    if type(shared) == 'number' and shared > 0 then return shared end
+    local amd = read_amd_temp()
+    if amd then return amd end
+    if nvidia_temp_cache == nil then query_nvidia_temp() end
+    return nvidia_temp_cache   -- 数字或 false（不可用）
+end
+
+local function sample_thermal()
+    if o.thermal_degrade ~= 'yes' or not state.file_active then return end
+    local mode_ok = state.mode == 'auto' or state.mode == 'performance'
+    if not mode_ok or state.paused or is_live() or is_hdr() then
+        state.thermal_bad = 0
+        state.thermal_good = 0
+        return
+    end
+    local now = mp.get_time()
+    if now - (state.last_thermal_sample or 0) < o.thermal_sample_interval_s then return end
+    state.last_thermal_sample = now
+
+    local temp = current_gpu_temp()
+    if type(temp) ~= 'number' or temp <= 0 then
+        -- 传感器缺失/失败：保持现有播放策略，不猜（计数清零防陈旧数据触发）
+        state.thermal_bad = 0
+        state.thermal_good = 0
+        mp.set_property_native('user-data/content-adaptive/gpu-temp', nil)
+        return
+    end
+    -- 发布采样结果供 adaptive-quality 热输入等消费方读取（system-monitor 可见时
+    -- 它的快照优先级更高，此处是增强会话期间的后备采样）
+    mp.set_property_native('user-data/content-adaptive/gpu-temp', temp)
+
+    local ceiling = tonumber(o.thermal_ceiling) or 90
+    local hysteresis = tonumber(o.thermal_hysteresis) or 6
+    if temp >= ceiling then
+        state.thermal_good = 0
+        state.thermal_bad = state.thermal_bad + 1
+        if state.thermal_bad >= math.max(1, o.thermal_bad_samples)
+            and state.degrade < o.degrade_max
+            and now - state.last_thermal_change >= o.thermal_cooldown_s then
+            state.degrade = state.degrade + 1
+            state.degrade_count = state.degrade_count + 1
+            state.thermal_bad = 0
+            state.last_thermal_change = now
+            mp.msg.info(string.format('热降档 L%d：GPU %d°C ≥ %d°C', state.degrade, temp, ceiling))
+            apply('thermal')
+        end
+    elseif temp <= ceiling - hysteresis then
+        state.thermal_bad = 0
+        if state.degrade > 0 then
+            state.thermal_good = state.thermal_good + 1
+            if state.thermal_good >= math.max(1, o.thermal_good_samples)
+                and now - state.last_thermal_change >= o.thermal_cooldown_s then
+                state.degrade = state.degrade - 1
+                state.thermal_good = 0
+                state.last_thermal_change = now
+                mp.msg.info(string.format('热恢复 L%d：GPU %d°C', state.degrade, temp))
+                apply('thermal-recover')
+            end
+        end
+    else
+        -- 滞回带内：不计好坏，避免边界抖动
+        state.thermal_bad = 0
+        state.thermal_good = 0
     end
 end
 
@@ -439,6 +568,10 @@ local function on_file_loaded()
     state.last_degrade = 0
     state.samples = nil
     state.manual_content = nil
+    state.thermal_bad = 0
+    state.thermal_good = 0
+    state.last_thermal_change = 0
+    state.last_thermal_sample = 0
     state.file_active = true
     state.res_class = detect_res_class()
     state.content = detect_content()
@@ -469,6 +602,9 @@ if o.enabled then
         if state.file_active then apply('') end
     end)
     mp.observe_property('glsl-shaders', 'native', glsl_observer)
-    mp.add_periodic_timer(5, sample_drops)
+    mp.add_periodic_timer(5, function()
+        sample_drops()
+        sample_thermal()
+    end)
     publish()
 end

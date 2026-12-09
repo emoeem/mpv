@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-tests:
+    name: 静态检查 + 契约测试 (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install lua5.1
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lua5.1
+
+      - name: Lua syntax (luac5.1, LuaJIT/mpv 兼容口径)
+        run: |
+          find scripts script-modules tools online-media audit -name '*.lua' -print0 |
+            xargs -0 -n1 luac5.1 -p
+
+      - name: JavaScript syntax (仅语法, 不能代替 mpv 运行时验证)
+        run: |
+          for f in scripts/*.js; do
+            node --check "$f"
+          done
+
+      - name: Python compile
+        run: python3 -m compileall -q online-media/*.py audit/*.py tools/*.py deploy.py tests
+
+      - name: 一致性审计 (键位 / README / 主题)
+        run: |
+          python3 audit/audit_bindings.py
+          python3 audit/audit_readme_keys.py
+          python3 audit/audit_theme_colors.py
+
+      - name: 契约 / 安全 / deploy schema 测试
+        run: python3 -m unittest discover -s tests/python -v
+
+  linux-integration:
+    name: mpv 加载与播放冒烟 (ubuntu, 无 GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: static-and-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mpv + ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv ffmpeg
+
+      - name: Record mpv version
+        run: mpv --version | head -2
+
+      - name: mpv smoke (脚本加载 + 测试片解码, vo=null)
+        run: bash tests/integration/mpv-smoke.sh mpv
+        env:
+          CONFIG_DIR: ${{ github.workspace }}
+
+      - name: Upload smoke log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-smoke-log
+          path: /tmp/mpv-smoke.*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-static:
+    name: Windows 无硬件静态验证 (deploy schema / 契约 / 安全)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    needs: static-and-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 契约 / 安全 / deploy schema 测试 (Python 标准库)
+        run: python -m unittest discover -s tests/python -v
+        # 无 mpv 的 runner 上 deploy.py 预期退出码 2 (mpv 关键缺失), 测试已按此断言
+
+# 以下检查按路线图属"硬件手动测试", 不在本工作流假装验证:
+#   GPU 硬解 / Vulkan / 插帧 / HDR 实测 -> 宿主机手动: tests/integration/mpv-smoke.sh + deploy.py --check

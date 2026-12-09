@@ -46,6 +46,8 @@ local function fetch_ranges(url, callback)
         playback_only = false,
         args = {
             "curl", "-L", "-sS", "-g",
+            -- TLS/连接瞬时故障自动重试 (实机见过 curl(35) unexpected eof)
+            "--retry", "2", "--retry-all-errors",
             "--connect-timeout", positive_timeout(options.connect_timeout, 5),
             "--max-time", positive_timeout(options.request_timeout, 10),
             "-H", "origin: mpv-script/sponsorblock_minimal",

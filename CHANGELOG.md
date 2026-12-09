@@ -1,5 +1,427 @@
 # 更新记录
 
+## 2026-11-18（第十一轮）· 暂停大标志改为短暂闪烁
+
+用户反馈：暂停时中央一直驻留大暂停标志（uosc `pause_indicator=static`），不需要。
+
+- `script-opts/uosc.conf` `pause_indicator` 由 `static` 改为 `flash`：暂停/恢复瞬间
+  大图标闪现 0.3s 即淡出，不驻留。想完全不显示可在同文件改 `pause_indicator=no`。
+- 截图门控、下载器、向导配置均不受影响。
+
+## 2026-11-18（第十轮）· 截图门控终极版：estimated-vf-fps 帧展示信号（零日志）
+
+用户 4K AV1 实机仍见 1~3 条 `No frames`：定位到 `vo-configured`/`video-params`/
+`osd-dimensions` 全部**先于首帧展示**翻转，任何基于它们的门控都会漏过
+configure→首帧子间隙。
+
+- 真正与首帧展示同步的信号：**`estimated-vf-fps > 0`**（VO 实测帧率，仅帧被展示后
+  非零）。三处截图门控（screenshot-smart / startup-format-logos 两采样器 /
+  screenshot-to-clipboard）全部切换为：
+  `vo-configured 且 (estimated-vf-fps > 0 或 (暂停 且 time-pos 非空))`
+  —— 播放中等帧流动，暂停时 seek 完成即安全（time-pos 已就绪）。
+- 实测（AV1 1080p60）：**播放起播窗口 0 条日志且自动截图成功落盘；暂停起播 0 条
+  日志且截图成功**。此前实测证明 time-pos 单独门控更糟（已回退），中途试过的
+  vo-configured 单门控（残留 1~2 条）也被本版取代。
+- 已知非问题：日志里 `[ffmpeg/demuxer] partial file / error reading packet` 为
+  B 站 CDN 瞬时读错误，mpv 自动恢复，与配置无关。
+
+## 2026-11-18（第九轮）· 新功能产品化收口：向导配置 + 登录流 + 翻译完善
+
+用户要求 WebDAV/Jellyfin/翻译与下载器同等完善（菜单内配置、不手改文件）。
+
+### 翻译（AI 字幕）菜单完善
+
+- 目标语言子菜单：简中/繁中/EN/JA/KO 一键切换，经 yaozhi-persistence 写回
+  `script-opts/subtitle_translation.conf`（保留注释与其它键）。
+- 「完成后自动挂载字幕轨」开关（默认开）：完成后 `sub-add <译文> auto` 追加为可用
+  轨道（不覆盖用户当前主/次字幕选择），j/k 即切；开关状态同样持久化。
+
+### WebDAV 登录向导（菜单内配置）
+
+- 未配置指引菜单新增「添加服务器（向导）」：`mp.input.get` 逐项输入 服务器地址/用户名/
+  密码 → server_url 经 yaozhi-persistence 写回 conf、凭据写入
+  `files/webdav-credentials.txt`（已 gitignore）→ 自动进入浏览。
+- 修复向导两处隐患：`open_browse`/`open_config_guide` 前向声明（载入顺序竞态）、
+  URL 合法性校验（无效地址取消向导并提示）。
+
+### Jellyfin 登录流（用户名/密码直达）
+
+- `resolve_jellyfin.py` 新增 `login` 子命令：POST `/Users/AuthenticateByName`，
+  用户名/密码仅经请求体；401 映射为「用户名或密码错误」（不再误报 Token 无效）。
+- `jellyfin.lua` 新增登录向导：服务器/用户名/密码逐项输入 → 登录 → 令牌写入
+  `files/jellyfin-credentials.txt`（密码不留任何持久化痕迹）→ 服务器地址持久化 →
+  直接进入媒体库菜单。Mock 测试新增登录成功/失败两路径（密码不回显断言）。
+
+### 截图残余降噪 + SponsorBlock 网络韧性
+
+- `startup-format-logos.lua` 采样门控升级为 `vo-configured + has_video_geometry()`
+  双条件（视频参数与 OSD 尺寸已知才采样）。
+- `sponsorblock_minimal.lua` curl 加 `--retry 2 --retry-all-errors`
+  （实机 curl(35) TLS 瞬时故障自动重试，属网络侧瞬时问题）。
+
+### 验证
+
+108 项测试 OK（新增 Jellyfin 登录两路径）· 三审计 PASS · luac5.1 全量 OK ·
+宿主冒烟 PASS。残余说明：起播 configure→首帧子间隙仍可能出现 1~2 条 vo 层
+`No frames` 瞬态日志（mpv 内核打印，Lua 无法屏蔽；截图/徽标功能均自愈不受影响）。
+
+## 2026-11-18（第八轮）· 截图问题终极定位：起播自动采样才是元凶 + 全入口接管
+
+用户再次实机反馈：B 站 4K AV1 起播时仍出现 3 条 `No frames available`。
+
+### 终极定位（二分法实机确认）
+
+- 禁用 `startup-format-logos.lua` 后错误归零 → **元凶不是用户按键，而是该脚本的
+  「片头 encoded-bar 检测」**：它在文件加载时用 `screenshot-raw` 采样 3 次找黑边
+  锚点，4K 网络流首帧窗口内必失败（紧跟硬解启用行、先于 `VO:` 行，与用户日志逐行吻合）。
+- 此前所有轮次的用户日志（3 条报错）都是它，用户按键截图反而已被上轮修复覆盖。
+
+### 修复
+
+- `startup-format-logos.lua` 两处采样器加首帧门控（`vo-configured` 检查，未就绪推迟
+  采样不消耗预算）+ 失败补偿重试（configure→首帧子间隙失败不烧采样次数，各带 40 次
+  上限防死循环）。实测：AV1 1080p60 15s 播放 `No frames` = **0 条**。
+- `screenshot-smart.lua` 升级：固定 3s 重试窗口不够（4K 流首帧窗口更长）→ 改为
+  **20s 截止时间 + vo-configured 门控**；实机验证 file-loaded 后 0.2s 触发
+  （首帧前）→ 自动重试 → 成功落盘。
+- 截图入口全量接管：uosc 设置菜单 Screenshot 项、CTRL+s（window 截图）改走
+  screenshot-smart；`screenshot-to-clipboard.lua` 的 screenshot-to-file 内嵌
+  同款等待重试（重排函数定义顺序修调用时序）。
+
+### 残余（如实说明）
+
+configure→首帧的极短子间隙内仍可能出现 1~2 条 vo 层日志：只要发出截图命令 mpv 就会
+打印，Lua 层无法屏蔽；功能不受影响（自动重试后成功）。实测同场景从「3 条报错且截图
+失败」变为「0~2 条瞬态日志且截图自动完成」。
+
+### 验证
+
+107 项测试 OK · 三审计 PASS · luac5.1 全量 OK · 宿主冒烟 PASS · 宿主端到端
+（起播窗口触发 → 自动重试 → 落盘成功）。
+
+## 2026-11-18（第七轮）· 下载器产品化：一键下载当前流 + 画质菜单 + 孤儿防护
+
+用户反馈：下载功能应该像真正的下载器，能直接下载当前播放的流媒体，而不是只显示面板。
+
+### 下载面板 v2（下载器优先的菜单结构）
+
+- **首项 = 「下载当前播放的流媒体」**，一键即下。URL 决策链（关键：B 站等签名 CDN
+  直链不能直接喂 yt-dlp，必须让它重新解析页面）：
+  1. online-media 播放中 → `user-data/online-media/source-url`（原始页面 URL）
+  2. 非在线播放 → 当前 path（http/https 直链）
+  3. 都没有 → 剪贴板
+  菜单首项 hint 显示实际命中的来源与 URL。
+- **按画质下载子菜单**：最高画质 / 1080p / 720p / 480p 限制（标准 yt-dlp 格式选择串
+  原样传给下载器）；**仅音频**快捷项（`ba/b`）。
+- 任务队列区块保留（逐项进度/点击取消），全部取消/打开输出目录/刷新。
+- 修生产 task_id 碰撞隐患：秒级时间戳+随机数在连点时可互覆，改 微秒+序列号。
+
+### 孤儿 manager 防护（宿主实测出现过）
+
+- 实机验证时观察到 mpv 被杀后 manager 孤儿残留、与新实例竞争同一 spool
+  （status.json 互相覆盖）。manager 新增 `--mpv-pid`：主循环检测父 mpv 存活，
+  消亡即收尾退出（Windows 上 os.kill(pid,0) 不可靠，交由 mpv 侧 abort 收尾）。
+- 修复 manager 缺 `import os`（补 pid 检测时单测立即抓到 NameError）。
+- 新增 2 项单测：死 pid 快速退出 / 活 pid 持续运行。
+
+### 真机链路验证
+
+桩 yt-dlp 临时接管 conf 走完整链（面板消息 → spool → manager → 产物落盘 →
+status/history 更新）实测 done；已还原 conf（yt-dlp / ~/Downloads）。
+页面 URL 优先路径依赖的 `user-data/online-media/matched|source-url` 即用户会话中
+清晰度菜单正在读取的同一批属性（实机已在工作）。
+
+### 验证
+
+107 项测试 OK · 三审计 PASS · luac5.1 全量 OK · 宿主冒烟 PASS。
+
+## 2026-11-18（第六轮）· 实机反馈：按钮菜单化 + uosc 探测修复 + 图标缩小
+
+用户实机反馈三件事：① 点下载按钮报「下载面板需要 uosc 界面（当前不可用）」；② 图标太大；
+③ 想要每颗按钮点开是菜单式交互。
+
+### ① uosc 探测误报修复（真 bug）
+
+- 根因：四颗新按钮的脚本用 `user-data/uosc/version` 判 uosc 存在，而 uosc **从不发布**
+  该属性 → 判定恒 false。uosc 真正的存在信号是其载入时广播一次 `uosc-version`
+  （main.lua:4）+ 载入时无条件写入 `user-data/uosc/dock-animation-mode`（main.lua:1400）。
+- 首版修复尝试 `mp.get_script_names()`，实机探针立即抓到 **该 API 在 mpv 0.41 Lua 中
+  不存在**（`attempt to call field 'get_script_names' (a nil value)`），弃用。
+- 最终方案（双信号，载入顺序无关）：载入即注册 `uosc-version` 广播监听 + 点击时回退
+  查询 `user-data/uosc/dock-animation-mode`。四个脚本统一。
+- 实机验证（IPC 驱动四条按钮消息路径）：`user-data/uosc/menu/type` 逐一命中
+  online_download / sub_translate / webdav_guide / jellyfin_guide，回退分支 0 次触发。
+
+### ② 图标缩小
+
+`script-opts/uosc.conf` `controls_size=40` → `32`（全底栏统一缩小，保持一致性）。
+
+### ③ 按钮全面菜单化
+
+- **AI 翻译**按钮改为开菜单：开始翻译 / 取消任务（含状态）/ 目标语言与模型 / 密钥状态 /
+  配置说明（新增 `menu` 与 `cancel` 消息）。
+- **WebDAV / Jellyfin** 未配置 server_url 时，点击弹出「配置指引菜单」（分步说明 +
+  打开配置目录 + 重新检查并浏览），不再是裸 OSD 一闪而过。
+- **下载任务面板**保持菜单（本就是）。
+
+### 验证
+
+105 项测试 OK · 三审计 PASS · luac5.1 全量 OK · 宿主冒烟 PASS。
+
+## 2026-11-18（第五轮）· uosc 底栏功能按钮 + 性能基准与测量结论
+
+### uosc 底栏新增四颗功能按钮（用户要求的功能入口前置）
+
+controls 视频行在相机按钮后新增（Material Icons Rounded 标准图标，语法与既有
+「去黑边」按钮同构）：
+
+| 按钮 | 图标 | 动作 |
+|---|---|---|
+| 下载任务面板 | download | `script-message-to online_download menu`（点列表项取消任务） |
+| AI 翻译当前字幕 | translate | `script-message-to sub_translate translate-current` |
+| WebDAV 目录浏览 | cloud | `script-message-to webdav_browser browse` |
+| Jellyfin 媒体库 | video_library | `script-message-to jellyfin browse` |
+
+未配置 server_url/密钥时点击给出 OSD 配置指引（不静默失败）。uosc 解析 0 错误；
+四个目标脚本消息均已注册且冒烟加载通过。
+
+### 性能基准（docs/testing/PERF-BASELINE.md + tests/integration/perf-check.sh）
+
+新增可复跑基准脚本（启动到首帧 / 播放丢帧 / 截图耗时 / 脚本加载分解，宿主机执行）。
+实测结论（RTX 4050 / Wayland 144Hz / mpv 0.41）：
+
+1. **播放 AV1 1080p60：零丢帧、满帧 60fps、GPU 12%**，无优化必要；
+   4K 高负载由 content-adaptive 掉帧/热降档自动覆盖。
+2. **截图 webp 压缩 6 → 16ms、4 → ~0ms**：均为异步离播放路径，不构成瓶颈，
+   保持 6（质量优先），不做无意义降级。
+3. **启动到首帧：完整配置比空配置慢约 1.0~1.5s**；mpv.conf 解析仅 75ms，
+   其余为 100 个功能脚本初始化（均摊 9.5ms/个，与 demux 并行，无单点大头）。
+   懒加载化属架构改造（收益 1s 级、回归风险高），记录为 ADR 可选项不盲改。
+4. 基准脚本自身缺陷修复：测试片无音轨时 `--frames` 不受音频时钟约束（数秒放完
+   导致读数竞态），测试片混入静音轨钉住实时节奏；截图段加超时护栏。
+
+## 2026-11-18（第四轮）· 实机反馈修复：截图等待首帧重试 + webui 监听显示
+
+实机反馈：B 站 4K AV1 流（vulkan-copy 硬解）按截图键报
+`[vo/gpu-next] No frames available to take screenshot of, is a file loaded?`。
+
+### 诊断（宿主 mpv 0.41 实机复现）
+
+- 根因不是硬解/编解码组合：vulkan-copy + AV1 + 全配置下播放中截图正常。
+- 可稳定复现的失败窗口 = **起播首帧渲染前**（约 2s，配置加载/硬解协商/VO 重建期间）
+  与在线流清晰度切换重建 VO 的窗口：此时 VO 无帧可取，`screenshot` 命令直接报错，
+  mpv 无重试机制。用户报错的 3 次连按全部落在这个窗口（报错紧跟硬解启用行）。
+- 附带澄清：日志里 `Using hardware decoding (vulkan-copy)` 在 `--hwdec=no` 下也出现，
+  是 thumbfast 缩略图子进程（自身 hwdec=auto）的日志混入主实例 stdout，属预期。
+
+### 修复
+
+- 新增 `scripts/screenshot-smart.lua`：截图等待首帧 + 有界重试（默认 6 次 × 0.5s，
+  `script-opts/screenshot_smart.conf` 可调），重试期间 OSD 提示；耗尽后明确告知
+  「视频尚未出帧」而不是裸报错；换文件/停止自动放弃等待。
+- 接管入口：input.conf `s`（有字幕）/ `S`（无字幕）、uosc 控制栏相机按钮
+  （`command:photo_camera:script-message-to screenshot_smart take`）。
+  逐帧连拍（ALT+s/S）与 window 延迟截图（CTRL+s/S）保持原生行为。
+- 实机验证：起播 0.5s 内触发，第 1 次失败 → 自动重试 → 帧就绪后成功落盘。
+
+### webui 监听提示串修正
+
+上一轮把绑定地址改为 127.0.0.1 后，启动提示仍显示 `192.168.x.x:8060`（上游用
+getsockname 出口 IP 拼 listen 串），误导为局域网监听。改为显示实际绑定地址。
+
+## 2026-11-18（第三轮）· 缺失内容补全：Phase 7 WebDAV/SMB + Phase 8 Jellyfin + 翻译扩展 + uosc 面板 + guard 热输入
+
+### Phase 7 · 网络媒体源（docs/features/NETWORK-SOURCES.md）
+
+- 新增 `network-browser/webdav_client.py`（纯标准库只读 WebDAV 客户端）：PROPFIND/HEAD、
+  Basic 认证、TLS 校验默认开启（`--no-verify-tls` 显式才跳过）、**跨主机重定向一律拒绝**
+  （Authorization 头不得外泄）、中文/空格路径完整编码、207 multistatus 解析
+  （命名空间无关 + displayname 回退）。10 项 Mock 服务器测试。
+- 新增 `scripts/webdav-browser.lua` + `script-opts/webdav_browser.conf`：
+  `CTRL+ALT+e` uosc 菜单浏览（上级目录/目录导航/媒体后缀白名单置灰）；
+  播放用 `loadfile <url> options=http-header-fields=Authorization:…` 按文件传凭据，
+  URL/播放历史/path 属性不含密码（测试断言）。
+- **SMB 能力探测入 deploy.py**：`ffmpeg -protocols` 毫秒级探测 smb 协议（不发起真实
+  连接），宿主实测「FFmpeg smb 协议在列」→ mpv `smb://` 可直连播放；目录枚举
+  （smbclient）与 WebDAV 同模式留作后续 provider。
+
+### Phase 8 · Jellyfin v1（docs/features/MEDIA-SERVICES.md）
+
+- 新增 `online-media/resolve_jellyfin.py`（纯标准库只读 resolver）：媒体库列表/条目
+  检索/搜索/Series 分集展开（S01E01 前缀）/Direct Play stream URL/进度回报子命令。
+  **Token 经 X-Emby-Token 头，绝不进 URL/日志/stdout**（测试断言含 401 不回显）。
+  服务器离线/Token 失效/条目缺失结构化报错。10 项 Mock 测试。
+- 新增 `scripts/jellyfin.lua` + `script-opts/jellyfin.conf`：`CTRL+ALT+j` 三级 uosc
+  菜单（媒体库 → 条目/剧集 → 播放）；Direct Play 原样直出不发起客户端转码；
+  进度回报 conf 默认关（开启后每 30s POST /Sessions/Playing/Progress）；
+  `search <词>` 消息预留外部集成。
+
+### 翻译引擎扩展
+
+- **WebVTT 支持**：VTT 解析/写回（WEBVTT 头/NOTE/STYLE/REGION 逐字保留、cue 设置
+  逐字保留、小时可选时序、逗号毫秒容错），`parse_file` 按内容自动识别；4 项测试。
+- **DeepL Provider**（官方 `/v2/translate`，免费层默认）：text 数组顺序对齐（API 契约，
+  区别于 LLM 顺序不可信）、条数不匹配判失败、403/456 不重试、429/5xx 退避重试；
+  CLI `--provider deepl`（base_url/model 对 deepl 可省略）；Mock 5 项测试。
+
+### UI 与联动补全
+
+- **uosc 下载任务面板**：`下载任务面板` 菜单（右键 打开 > 流媒体），逐任务状态/进度
+  点击取消、全部取消/刷新/打开输出目录；无 uosc 回退 OSD。
+- 流质量菜单联动：`打开 > 流媒体` 菜单体系在 input.conf `#menu:` 注释中已含下载入口。
+
+### adaptive-quality guard 热输入（Phase 5 收尾）
+
+- `content-adaptive.lua` 发布采样温度到 `user-data/content-adaptive/gpu-temp`；
+- `adaptive-quality.lua` guard 接入热输入：读 system-monitor / content-adaptive 两处
+  快照（**不自采样**，无新增子进程），连续 `thermal_guard_bad_samples` 次超阈值按
+  性能压力同路径降档（reason=thermal），恢复仍走 guard 既有 good-sample 路径且要求
+  温度回落（防抖动）；传感器缺失不猜。契约测试锁定三处数据源。
+
+### 开发中由测试抓出并修复的真缺陷
+
+1. **下载队列去重顺序竞态**：task 文件按 uuid 文件名排序使后提交者先处理、先提交者
+   反被判 duplicate；改为按落盘 mtime 排序（先到先得，路线图 10.4 行为明确）。
+2. DeepLProvider 缺 `model` 属性导致缓存键构造崩溃。
+3. Mock WebDAV 夹具双重闭合标签 / redirect 与 broken 路径未含 base 子路径前缀。
+
+### 验证
+
+单测 105 项全绿（75→105：WebDAV 10 + Jellyfin 10 + DeepL 5 + VTT 4 + 契约 1）；
+三审计 PASS；luac5.1 全量 OK；宿主 deploy 探测生效（FFmpeg smb 在列）；
+宿主 mpv 0.41 冒烟 PASS（含 webdav-browser/jellyfin/online-download 全部新脚本加载）。
+
+## 2026-11-18（第二轮）· 全库审阅修复 + Phase 5 热降档 + Phase 6 下载管理器
+
+### 审阅修复（上轮交付的 9 处缺陷）
+
+1. **sub-translate.lua 键位提示错误**：三处 `CTRL+ALT+t` 应为 `CTRL+ALT+n`（t 已被「复制当前时间」占用）。
+2. **sub-translate.lua 漏传 `--status-file`**：CLI 从未被告知进度落点，Lua 轮询永远空转（真 bug）。
+3. **sub-translate.lua Lua 作用域陷阱**：`status_file` 在 `start()` 之后才 `local` 声明，
+   函数内读到全局 nil（argv 构造会崩）；`credentials_path` 一并改为先声明。
+4. **mpv-smoke.sh 阶段 1 日志未检查**：idle 阶段的脚本加载错误之前不参与判定，已纳入。
+5. **deploy.py 模型目录枚举**：`iterdir()` 权限异常会炸掉整个自检，已兜底。
+6. **翻译 Provider 重试判定**：从解析消息字符串改为 `ProviderError.retryable` 属性
+   （消息含 "HTTP" 时字符串判定会误伤）；补 `--json-mode` 选项（默认关，部分兼容端点
+   对 response_format 返回 400）。
+7. **ASS `\h` 硬空格未保护**：进占位符保护表；纯 `\h` 行不再进入翻译队列。
+8. **翻译缓存无上限**：SQLite 缓存加 LRU 式淘汰（默认 20 万条，`max_entries` 可调），
+   路线图 14.2「缓存必须有容量上限」。
+9. **sub-fastwhisper `os.execute` 字符串拼接**：改为 subprocess argv 数组（路径含空格/
+   引号断裂 + 注入面）；模型路径/语言/可执行文件改 conf 可配；顺带发现
+   `script-opts/sub_fastwhisper.conf` 是写给从未存在的 faster-whisper/GPT 变体的死配置
+   （api_key 为空无泄露），按实际实现重建。input.conf 里指向 `sub_fastwhisper
+   sub-translate` 的死注释行（历史死键）移除。
+
+### Phase 5 增量（ADR-0001 路线，docs/features/QUALITY-BUDGET.md）
+
+- `system-monitor.lua` 采样期间发布 `user-data/system-monitor` 快照（GPU 温度/利用率/
+  功耗 + CPU 温度 + 来源），消费方需自带兜底采样。
+- `content-adaptive.lua` 新增热降档：温度连续超阈值 → 与掉帧降档共用档位降一档；
+  滞回 + 冷却双向控制；传感器缺失保持现状不猜；采样优先读 system-monitor 快照，
+  缺失时 AMD 走 sysfs、N 卡 10s 异步 nvidia-smi（仅在增强会话激活期间采样）。
+- adaptive-quality 的 guard FSM 未接入热输入（属性所有权复杂，回归风险高），
+  留待带桩 A/B 实测后单独立项（QUALITY-BUDGET.md §3）。
+
+### Phase 6 下载任务管理器（docs/features/DOWNLOAD-MANAGER.md）
+
+- 新增 `online-media/download_manager.py`（纯标准库队列执行器）：spool 信箱通信
+  （task-*.json / cancel-* / status.json）、顺序执行（并发上限 2）、协议白名单
+  （http/https）、argv 数组无 shell、进度解析失败即"未知"、完成任务保留在状态快照、
+  SIGTERM 兜底终止子进程、历史 JSONL、同 URL 队列内去重（含同批连发）。
+- 新增 `scripts/online-download.lua` + `script-opts/online_download.conf`：
+  `CTRL+ALT+w` 抓当前网络流 URL（本地文件读剪贴板）/ `download` 消息接口 /
+  cancel-all / status OSD；shutdown 事件收尾不留孤儿。
+- 测试 10 项（伪造 yt-dlp bash 桩端到端）：开发中修复 3 个设计缺陷
+  （stdout 读阻塞使取消失灵 → 读线程与主轮询分离；spool 只在任务间隙扫描 →
+  主循环轮询；完成任务被提前清出状态 → 保留快照）。
+
+### 验证
+
+单测 75 项全绿（58+10 下载+7 新增）；三审计 PASS；luac5.1 全量语法 OK；
+宿主 mpv 0.41 冒烟 PASS（含本轮全部新脚本加载）。
+
+## 2026-11-18 · 实施路线图落地：CI 测试体系 + 插帧预检状态机 + AI 字幕翻译引擎 + WebUI 回环加固
+
+按《mpv-Emo 完整能力补强与产品化实施计划》完成 Phase 0（只读审计）至 Phase 4（AI 字幕翻译），
+Phase 5-9 输出 ADR 评估（`docs/architecture/ADR-0001-p1p2-模块实施策略.md`）。
+
+### Phase 0 · 审计基线（docs/audit/ 六份报告）
+
+- 新增 `docs/audit/`：BASELINE / FEATURE-MATRIX / DEPENDENCY-MATRIX / RESOURCE-INVENTORY /
+  SCRIPT-DEPENDENCY-GRAPH / TEST-BASELINE。关键结论：shaders/ 36 个顶层条目仅 11 个被引用；
+  archive/ 114 MiB 中 unused-shaders 占 108 MiB；fonts/ 内 LXGW 双字重 41 MiB 已弃用未删
+  （均为资源治理候选，删除需用户授权，本次未动）。
+- `script-modules/stats-system.lua` 悬空引用确认为 Windows 专属可选 provider（stats.lua
+  内 pcall + 平台守卫），不是死代码。
+
+### Phase 1 · CI 与测试体系
+
+- 新增 `.github/workflows/ci.yml`（static-and-tests / linux-integration / windows-static 三 job，
+  最小权限 `contents: read`，说明见 `docs/testing/CI.md`）：luac5.1 全量语法、node --check、
+  compileall、三个 audit/ 脚本、unittest。首次运行需随仓库推送生效。
+- 新增 `tests/`：config 契约（跨脚本 user-data 属性、script-modules 引用、include 目标）、
+  网络安全（curl -k 白名单扫描、硬编码凭据扫描[上游公开客户端凭据按文件白名单]、URL 凭据、
+  shell=True、WebUI 回环绑定）、deploy.py schema 与只读性、mpv 冒烟脚本
+  `tests/integration/mpv-smoke.sh`。共 58 项，全绿；故障注入（植入假密钥）验证门禁会红。
+- 冒烟在宿主 mpv 0.41 实机跑通（idle 加载 + ffmpeg 生成测试片解码 60 帧）。
+- **实机冒烟抓到并修复真 bug**：`uosc_danmaku/modules/render.lua:466` 对
+  `mp.get_property_number('display-fps')`（vo=null 等场景返回 nil）再包一层 `tonumber`
+  导致 Lua error 崩溃循环；修复为直接判 nil。
+
+### Phase 2 · deploy.py 扩展
+
+- 新增探测项：文件选择（zenity/kdialog/PowerShell/osascript 分支）、网络客户端
+  （curl TLS 后端解析、smbclient、gvfs 挂载）、RIFE 证据扩展（k7sfunc、模型目录落点、
+  onnxruntime 可导入性）。
+- 宿主实测：available 17 · degraded 2 · unverified 1（RIFE 缺 vsmlrt、翻译缺密钥，均为
+  用户自配项）。
+
+### Phase 3 · RIFE 插帧真实可用性
+
+- `scripts/rife.lua` 新增启用前运行时预检（`python3 -c "import importlib.util ..."` argv 数组
+  子进程，Windows 回退 `py`）：确定缺失 → `degraded` 状态 + 明确原因 OSD，不再往滤镜链塞
+  必死的滤镜；无法判定（如无 python）→ `preparing` 走原流程，最终以 mpv 初始化为准。
+- `user-data/rife` 状态机扩为 `off / preparing / active / degraded / failed`（新增 `state` /
+  `reason` 字段）；`active/model/multi` 原字段保持不变（uosc Timeline 胶囊契约，有测试锁定）。
+- 宿主 IPC 实测（vsmlrt 缺失场景）：toggle 后 `state=degraded` + 精确原因，vf 链干净无假启用。
+- 新增 `docs/features/INTERPOLATION.md`：三链路职责、状态机、安装清单（用户自装）、
+  装包后复验步骤。
+
+### Phase 4 · AI 字幕翻译引擎
+
+- 新增 `subtitle-translation/`（纯标准库 3.9+）：providers（openai-compatible，429/5xx 指数
+  退避）/ core（parser、ass_protector、chunker、cache、translator）/ cli.py。
+- 保护与写回：时间轴/序号/样式区/Comment 逐字保留；`{\...}` 标签与 `\N` 占位符保护还原
+  （丢失标签按原序回填行尾）；绘图事件不翻译；结构异常行原样保留；CRLF/BOM/编码自动识别；
+  输出 `<名字>.<语言>.<后缀>`，原字幕逐字节不动，输出已存在需 `--force`。
+- 校验与缓存：响应 id 精确对齐（禁顺序对齐，重复/缺失/多余 id 均判失败）；SQLite 逐 cue
+  缓存（键含 provider/model/语言/prompt 版本），重复任务零 API 请求（有测试）；
+  SIGTERM 取消 exit 130 不写半成品。
+- 新增 `scripts/sub-translate.lua` + `script-opts/subtitle_translation.conf`（**不含密钥**；
+  密钥在 `files/subtitle-translation/credentials.txt` 或环境变量
+  `MPV_SUBTITLE_TRANSLATION_API_KEY`）+ `CTRL+ALT+n` 绑定（进行中再按取消）+ OSD 进度轮询
+  （`cache/subtitle-translation/status.json`）+ `user-data/sub-translate` 状态。
+- 测试 36 项（含 Mock HTTP 服务器端到端：成功/401 不重试/429 恢复/5xx 耗尽/无效 JSON/
+  缺 cue/重复 cue/超时/取消/缓存复用/Unicode/损坏输入）。测试驱动修复引擎 4 个真 bug
+  （SRT 块 id 冲突、ASS 前置字段丢失、malformed/drawing 行处理、响应 JSON 包装异常）。
+- 文档：`subtitle-translation/README.md` + `docs/features/SUBTITLE-TRANSLATION.md`。
+
+### 安全修复（Phase 7 专项提前）
+
+- **simple-mpv-webui 默认绑定 0.0.0.0 全网卡且无认证**（局域网任何设备可全权控制播放器）。
+  本地补丁：新增 `bind_address` 选项默认 `127.0.0.1`（`script-opts/webui.conf` 显式声明），
+  非回环且无 htpasswd 时启动打安全警告；需要局域网访问时显式改回并配认证。
+  上游为 manager.json check 管控，补丁以注释标记。
+- ftp-browser.lua 的 `curl -k`：确认为未启用的上游样例 addon（实际启用目录是
+  `script-modules/file-browser-addons/`），不改上游文件，以测试锁定「启用目录不得指回样例目录」。
+
+### 已知限制
+
+- 插帧吞吐量 benchmark 仅 Windows 便携包链路实现；Linux 手动链路无预基准（依赖初始化失败回退）。
+- 翻译进度为批次粒度；真实 Provider 端点连通性待用户配置密钥后按文档 §7 复验。
+- GitHub Actions 首跑需随仓库推送生效（本次未获推送授权）。
+
 ## 2026-11-17（第三轮）· libass emoji 回退修复（fontconfig 侧）
 
 实机冒烟发现：视频标题含 emoji（🐋，U+1F40B）时 libass 反复告警

@@ -229,3 +229,47 @@ mpv --config-dir=~/.config/mpv --input-ipc-server=/tmp/mpvui.sock <测试片源>
   没有破坏 Linux 行为。
 - 仍未验证：Windows/macOS 上 `profile-cond` 的 `ao=wasapi` / `ao=coreaudio` 实际出声。
   这两项保持 `unverified`，不得根据配置文本升级为 `available`。
+
+## 2026-11-18 追加：实施路线图 Phase 2 探测扩展与安全处置
+
+本次按实施路线图扩展了 `deploy.py` 的探测器，并处置了两项网络安全项。平台验证口径不变：
+**没在真机跑过的能力一律 `unverified`**。
+
+### deploy.py 新增探测（全部四态口径）
+
+| 探测项 | 实现位置 | Linux 实测结果 |
+| --- | --- | --- |
+| 文件选择 | `detect_file_dialog()`（zenity/kdialog；Win=PowerShell 分支 `unverified`；mac=osascript） | `available`：zenity 在 PATH |
+| 网络客户端 | `detect_network_clients()`（curl TLS 后端解析、smbclient、gvfs 挂载点；信息项） | `available`：curl OpenSSL/4.1.0、smbclient 在、gvfs 挂载点存在 |
+| RIFE 证据扩展 | `detect_rife()` + `python_module_info()` 增加 k7sfunc、onnxruntime、模型目录落点（`~/.cache/vsmlrt`、VS plugins/models） | `degraded`（vsmlrt 与 k7sfunc 均缺失，两条运行时栈都降级的原因已写入 detail） |
+| AI 字幕翻译 | `detect_translation_provider()`（只查引擎/配置/凭据存在性，绝不读取密钥值） | `degraded`（引擎就绪，待用户配置密钥） |
+
+宿主汇总（2026-11-18）：`available 17 · degraded 2 · unavailable 0 · unverified 1`（退出码 0）。
+
+### WebUI 监听安全（路线图 14.3）
+
+- 发现：`scripts/simple-mpv-webui/main.lua` 硬编码 `socket.bind("0.0.0.0", port)`
+  （原 :964/:976 一带），仓库配置 `ipv4=yes` + 无 `htpasswd_path`，即 WebUI 全功能
+  （含运行任意 mpv 命令）对局域网无认证暴露。
+- 处置（上游为 `manager.json` check 管控，以带注释的本地补丁落地）：
+  1. options 增加 `bind_address = "127.0.0.1"` 默认值（回环）；
+  2. `get_server()` IPv4 改用 `options.bind_address`（空值时兜底 `0.0.0.0`，兼容老配置）；
+  3. 启动时非回环且无认证打印 `mp.msg.warn` 安全警告；
+  4. `script-opts/webui.conf` 显式 `bind_address=127.0.0.1` + 说明注释；
+  5. `tests/python/test_network_security.py::WebUiBindPolicy` 锁定：默认回环 + 
+     `bind_address=0.0.0.0` 必须伴随未注释的 `htpasswd_path`。
+- Windows/macOS 侧该补丁行为一致（不涉平台分支）；实际局域网场景仍属 `unverified`。
+
+### ftp-browser `curl -k` 处置
+
+- `scripts/file-browser/addons/ftp-browser.lua:59,61` 的 `-k` 属上游样例 addon，
+  实际启用目录是 `script-modules/file-browser-addons/`（`script-opts/file_browser.conf:170`），
+  不构成当前攻击面。
+- 因 file-browser 属 `replace` 管控，不改上游文件；以测试
+  `test_ftp_insecure_addon_is_not_enabled` 锁定「启用 addon 目录不得指回样例目录」，
+  未来若要启用 FTPS 浏览，必须先去除 `-k` 或改为显式默认关闭的开关。
+
+### 其余平台状态不变
+
+Windows / macOS 的全部条目维持既有 `unverified` 结论；本次新增探测在两个平台上的
+分支（PowerShell 文件选择、osascript、curl TLS）只报告声明, 不升级任何结论。

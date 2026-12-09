@@ -429,7 +429,7 @@ function create_default_menu_items()
 				},
 				{title = t('Audio devices'), value = 'script-binding uosc/audio-device'},
 				{title = t('Editions'), value = 'script-binding uosc/editions'},
-				{title = t('Screenshot'), value = 'async screenshot'},
+				{title = t('Screenshot'), value = 'script-message-to screenshot_smart take video'},
 				{title = t('Key bindings'), value = 'script-binding uosc/keybinds'},
 				{title = t('Show in directory'), value = 'script-binding uosc/show-in-directory'},
 				{title = t('Open config folder'), value = 'script-binding uosc/open-config-directory'},

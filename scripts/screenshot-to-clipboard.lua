@@ -118,6 +118,9 @@ local function copy_darwin(path)
     return false, err .. '；兼容写法也失败：' .. err2
 end
 
+-- 前向声明: 两个 helper 定义在下方, 由 copy_screenshot 回调使用
+local wait_for_frame_then, copy_to_backend
+
 local function copy_screenshot()
     local target = platform()
     local backend
@@ -141,13 +144,48 @@ local function copy_screenshot()
     end
     os.remove(path)
 
-    mp.commandv('screenshot-to-file', path, 'subtitles')
-    local size = file_size(path)
-    if not size or size == 0 then
-        os.remove(path)
-        notify('复制截图失败：screenshot-to-file 没有生成图片（当前视频输出可能不支持截图）')
+    wait_for_frame_then(function()
+        mp.commandv('screenshot-to-file', path, 'subtitles')
+        local size = file_size(path)
+        if not size or size == 0 then
+            os.remove(path)
+            notify('复制截图失败：screenshot-to-file 没有生成图片（视频输出可能不支持截图）')
+            return
+        end
+        copy_to_backend(path, backend)
+    end)
+end
+
+-- 等待首帧（vo-configured）后执行回调; 20s 截止, 起播/切档窗口内不空转报错。
+-- 与 screenshot-smart.lua 同口径 (recording 型 each-frame 模式不经过这里)。
+function wait_for_frame_then(callback, deadline, attempt)
+    deadline = deadline or (os.time() + 20)
+    attempt = attempt or 0
+    if not mp.get_property('path') then
+        notify('复制截图失败：当前没有加载的文件', 2)
         return
     end
+    if not (mp.get_property_bool('vo-configured', false)
+            and ((mp.get_property_number('estimated-vf-fps', 0) or 0) > 0
+                or (mp.get_property_bool('pause', false)
+                    and mp.get_property('time-pos') ~= nil))) then
+        if os.time() >= deadline then
+            notify('复制截图失败：等待视频出帧超时（20s）', 3)
+            return
+        end
+        if attempt == 0 then
+            notify('等待视频出帧，截图将自动完成…', 1.5)
+        end
+        mp.add_timeout(0.5, function()
+            wait_for_frame_then(callback, deadline, attempt + 1)
+        end)
+        return
+    end
+    callback()
+end
+
+function copy_to_backend(path, backend)
+    local ok, reason
 
     local ok, reason
     if backend == 'wayland' then

@@ -28,6 +28,9 @@ local options = {
   static_dir = script_path() .. "webui-page",
   htpasswd_path = "",
   collections = "",
+  -- Yaozhi 本地补丁: 默认只监听回环地址。需要局域网访问时在 webui.conf 显式改
+  -- bind_address=0.0.0.0 并强烈建议同时配置 htpasswd_path 认证。
+  bind_address = "127.0.0.1",
 }
 read_options(options, "webui")
 
@@ -961,7 +964,11 @@ local function get_ip(udp_method, check_ip)
 end
 
 local function get_server(ipv, port)
-  local address = "0.0.0.0"
+  -- Yaozhi 本地补丁: IPv4 绑定地址改为可配置, 默认 127.0.0.1 (上游硬编码 0.0.0.0)。
+  local address = options.bind_address
+  if address == nil or address == "" then
+    address = "0.0.0.0"
+  end
   local udp_method = socket.udp
   local check_ip = "91.198.174.192"
   local listen_format = "%s:%s"
@@ -979,9 +986,9 @@ local function get_server(ipv, port)
   end
 
   server.server = s
-  local ip = get_ip(udp_method, check_ip)
-
-  server.listen = listen_format:format(ip, port)
+  -- Yaozhi 本地补丁: listen 提示串显示实际绑定地址 (上游显示出口网卡 IP,
+  -- 在绑定 127.0.0.1 时会误导为局域网监听)。
+  server.listen = listen_format:format(address, port)
 
   return {[address] = server}
 end
@@ -1037,6 +1044,16 @@ local passwd = get_passwd(options.htpasswd_path)
 local servers = init_servers()
 parse_collections()
 validate_static_dir()
+
+-- Yaozhi 本地补丁: 非回环监听且未配置认证时给出安全警告 (WebUI 可全权控制播放器)。
+if next(servers) ~= nil and passwd ~= 1 then
+  local bound = tostring(options.bind_address or ""):lower()
+  local loopback = bound == "127.0.0.1" or bound == "localhost" or bound == "::1"
+  if not loopback and options.htpasswd_path == "" then
+    mp.msg.warn("webui 绑定到非回环地址 (" .. bound .. ") 且未配置 htpasswd_path 认证; "
+        .. "局域网内任何设备都可以控制播放器。建议配置认证或改回 127.0.0.1。")
+  end
+end
 
 if passwd ~= 1 then
   if next(servers) == nil then

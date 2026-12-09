@@ -463,7 +463,8 @@ local function remove_overlay_high()
 end
 
 local function get_danmaku_display_fps()
-    local value = tonumber(mp.get_property_number('display-fps'))
+    -- get_property_number 对不可用属性返回 nil (如 vo=null 无显示器刷新率), 不能再包一层 tonumber
+    local value = mp.get_property_number('display-fps')
     if value and value > 0 and value < math.huge then return value end
 end
 

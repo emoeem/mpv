@@ -28,6 +28,9 @@ opts.read_options(o)
 local label = "rife"
 local active = false
 local enabled_at = 0
+-- 细分状态: off(未开) / active(滤镜在链) / degraded(依赖缺失, 未启) / failed(启用后被 mpv 移除)
+local state = "off"
+local state_reason = "用户未开启"
 
 local model_map = {
     ["v4"] = 40, ["v4.2"] = 42, ["v4.3"] = 43, ["v4.4"] = 44,
@@ -241,23 +244,71 @@ clip.set_output()
     return path
 end
 
--- 把状态发布到 user-data，供 uosc 时间轴胶囊等界面读取
+-- 运行时预检：vf_vapoursynth 需要当前 Python 侧可导入 vapoursynth 与 vsmlrt。
+-- 这是代理检查（最终裁决权在 mpv 滤镜初始化本身），目的在缺依赖时给出
+-- 明确原因而不是等 mpv 静默移除滤镜后才看到"初始化失败"。
+-- 返回三态：'ok' 可用 / 'missing' 确定缺失 / 'unknown' 无法判定（环境无 python 等）。
+local function runtime_preflight()
+    local probe_code =
+        "import importlib.util as u; raise SystemExit(0 if u.find_spec('vapoursynth') and u.find_spec('vsmlrt') else 1)"
+    local candidates = IS_WINDOWS and { "python", "py" } or { "python3" }
+    local executed = false
+    for _, python in ipairs(candidates) do
+        local result = mp.command_native({
+            name = "subprocess", playback_only = false,
+            capture_stdout = true, capture_stderr = true,
+            args = { python, "-c", probe_code },
+        })
+        local status = type(result) == "table" and tonumber(result.status) or nil
+        if status == 0 then return "ok", "" end
+        if status == 1 then
+            return "missing", "缺少 vapoursynth/vsmlrt 运行时（vapoursynth-plugin-mlrt-*-runtime）"
+        end
+        if status ~= nil then executed = true end
+    end
+    return "unknown", "Python 预检无法执行，跳过预检按原流程启用（最终以 mpv 滤镜初始化为准）"
+end
+
+-- 把状态发布到 user-data，供 uosc 时间轴胶囊等界面读取。
+-- 字段契约：active/model/multi 不可改名（uosc Timeline 读取）；state/reason 供细分展示。
 local function publish_state()
     mp.set_property_native("user-data/rife", {
         active = active,
+        state = state,
+        reason = state_reason,
         model = o.model,
         multi = tonumber(o.multi) or 0,
     })
 end
 
 local function enable()
+    local verdict, reason = runtime_preflight()
+    if verdict == "missing" then
+        state = "degraded"
+        state_reason = reason
+        publish_state()
+        msg.error("RIFE 预检未通过：" .. reason .. "（可运行 python3 deploy.py --check 复核）")
+        mp.osd_message("RIFE 不可用：" .. reason, 4)
+        return false
+    end
+    if verdict == "unknown" then
+        state = "preparing"
+        state_reason = reason
+        publish_state()
+        msg.warn("RIFE 预检无法执行：" .. reason)
+    end
     local path = build_vpy()
     if not path then
+        state = "failed"
+        state_reason = "无法写入 .vpy 缓存文件"
+        publish_state()
         return false
     end
     mp.commandv("vf", "add", ("@%s:vapoursynth=%s"):format(label, path))
     active = true
     enabled_at = mp.get_time()
+    state = "active"
+    state_reason = "补帧运行中"
     publish_state()
     return true
 end
@@ -265,6 +316,8 @@ end
 local function disable()
     mp.commandv("vf", "remove", "@" .. label)
     active = false
+    state = "off"
+    state_reason = "用户未开启"
     publish_state()
 end
 
@@ -276,7 +329,7 @@ local function toggle()
         if enable() then
             mp.osd_message(("RIFE 补帧：开启（%s ×%s，%s）"):format(o.model, o.multi, o.backend), 2)
         else
-            mp.osd_message("RIFE 启动失败：无法写入脚本文件（详见终端）", 3)
+            -- 预检/写盘失败时 enable() 已发布 degraded/failed 并给出 OSD 提示
         end
     end
 end
@@ -299,13 +352,17 @@ mp.observe_property('vf', 'native', function(_, filters)
 	if not found then
 		local just_failed = (mp.get_time() - enabled_at) < 6
 		active = false
-		publish_state()
 		if just_failed then
+			state = "failed"
+			state_reason = "滤镜初始化失败，已被 mpv 移除（查看终端 VapourSynth/vulkan 报错）"
 			msg.error("RIFE 滤镜初始化失败，已被 mpv 移除：请查看终端中 VapourSynth/vulkan 相关报错")
 			mp.osd_message("RIFE 初始化失败，滤镜已被移除（详见终端日志）", 4)
 		else
+			state = "off"
+			state_reason = "滤镜被外部移除，状态已同步为关闭"
 			msg.info("RIFE 滤镜已不在滤镜链中，状态已同步为关闭")
 		end
+		publish_state()
 	end
 end)
 

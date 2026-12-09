@@ -52,6 +52,12 @@ local o = {
     guard_bad_samples = 2,
     guard_good_samples = 15,
     guard_drop_delta = 2,
+    -- 热输入 (路线图 Phase 5): 温度来自 system-monitor / content-adaptive 发布的
+    -- user-data 快照 (不新增子进程采样); 连续超阈值视同性能压力降档, 恢复仍走
+    -- guard 既有 good-sample 路径。阈值没有通用安全值, 按机型调整。
+    thermal_guard = 'yes',
+    thermal_guard_ceiling = 90,
+    thermal_guard_bad_samples = 3,
 }
 options.read_options(o, 'adaptive_quality')
 
@@ -1487,8 +1493,19 @@ local function monitor_guard()
     if not ratio then return end
     local drop_delta = math.max(0, drops - guard_last_drops)
     guard_last_drops = drops
-    local bad = ratio >= o.guard_high_ratio or drop_delta >= o.guard_drop_delta
-    local good = o.guard_auto_recover and ratio <= o.guard_low_ratio and drop_delta == 0
+    -- 热输入: 两处 user-data 快照任一可用即生效; 传感器缺失时不猜 (保持现策略)
+    local thermal_hot = false
+    if o.thermal_guard == 'yes' then
+        local temp = mp.get_property_native('user-data/system-monitor/gpu-temp')
+            or mp.get_property_native('user-data/content-adaptive/gpu-temp')
+        if type(temp) == 'number' and temp > 0 then
+            thermal_hot = temp >= (tonumber(o.thermal_guard_ceiling) or 90)
+        end
+    end
+    local drop_pressure = ratio >= o.guard_high_ratio or drop_delta >= o.guard_drop_delta
+    local bad = drop_pressure or thermal_hot
+    local good = o.guard_auto_recover and not thermal_hot
+        and ratio <= o.guard_low_ratio and drop_delta == 0
     publish_guard(ratio, bad and 'pressure' or (good and 'headroom' or 'stable'))
 
     if bad then
@@ -1502,11 +1519,13 @@ local function monitor_guard()
         guard_good_samples = 0
     end
 
-    if guard_bad_samples >= math.max(1, o.guard_bad_samples) then
+    if guard_bad_samples >= math.max(1, o.thermal_guard == 'yes' and math.max(
+            o.guard_bad_samples, o.thermal_guard_bad_samples) or o.guard_bad_samples) then
+        local reason = not drop_pressure and thermal_hot and 'thermal' or 'overload'
         if shader_guard_managed and active_variant < #runtime_variants then
-            apply_variant(active_variant + 1, 'overload')
+            apply_variant(active_variant + 1, reason)
         elseif smooth_guard_managed and smooth_active_variant < #smooth_runtime_variants then
-            apply_smooth_variant(smooth_active_variant + 1, 'overload')
+            apply_smooth_variant(smooth_active_variant + 1, reason)
         end
     elseif o.guard_auto_recover and guard_good_samples >= math.max(1, o.guard_good_samples) then
         if smooth_guard_managed and smooth_active_variant > 1 then
