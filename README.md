@@ -993,12 +993,25 @@ profile：着色器配置组（`[动画]`、`[AnimeJaNai]` 等）用 `glsl-shade
 配置**；但运行时依赖（Python venv、VapourSynth 插件、剪贴板工具、字体）必须
 按平台各自准备。
 
+分发走两条路，由 GitHub Actions 自动构建：
+
+- **Windows**：推 `v*` tag（或 Actions 页手动跑 `Release` 工作流）后，Releases 页
+  下载 `mpv-emo-config-windows-<版本>.zip`，解包后**双击 `install.bat`** 交互安装
+  （自动选 `portable_config` 或 `%APPDATA%\mpv`，备份旧文件，检测依赖，可选重建 venv）。
+- **Linux / macOS**：下载 `mpv-emo-config-unix-<版本>.zip`，解包后
+  `bash install.sh` 交互安装（选安装目录、备份、`deploy.py --prepare`、可选重建 venv）；
+  无 tty 场景可用 `bash install.sh --all` 直装或 `--check` 只检测。
+
+每个 Release 附 `SHA256SUMS.txt`；工作流在发布前会用 ubuntu 的 mpv 冒烟加载包内配置、
+在 Windows/macOS runner 上跑 `deploy.py` schema 验证。
+
 `deploy.py` 是仓库自带的自检与准备脚本：只用 Python 标准库，要求 Python 3.9+，
 检测结果分 `available` / `degraded` / `unavailable` / `unverified` 四态，不会
 因为可选组件缺失就报错退出。
 
-> 只有 Linux/Wayland 这台机器是实测过的。下面 Windows 与 macOS 的步骤是**按配置
-> 与脚本代码推导的部署流程**，尚未在真机上跑过，标注为「待实测」。
+> 只有 Linux/Wayland 这台机器是实测过的。Windows 与 macOS 的安装器逻辑已在 CI
+> runner 上验证（包结构、deploy 退出码、PowerShell 语法），真机上的 mpv 行为
+> 仍标注为「待实测」。
 
 ### 命令
 
@@ -1007,6 +1020,7 @@ profile：着色器配置组（`[动画]`、`[AnimeJaNai]` 等）用 `glsl-shade
 | `python3 deploy.py` | 默认 = `--check --prepare`：先检测，再补建缺失的运行时目录 |
 | `python3 deploy.py --check` | 只检测，不写任何文件 |
 | `python3 deploy.py --prepare` | 只创建缺失目录（已存在的跳过，可重复执行） |
+| `python3 deploy.py --rebuild-venv` | 按当前平台重建 `online-media/runtime` 并安装 `requirements.txt`，回写 manifest 架构（配合 `--prepare`） |
 | `python3 deploy.py --fonts-dir PATH` | 显式指定用户字体目录（Windows / macOS 必用） |
 | `python3 deploy.py --skip-fonts` | 跳过字重复制（四字重齐全时 `--prepare` 默认会复制，`fonts/MFGA/` 已进 `.gitignore`） |
 | `python3 deploy.py --json` | 机器可读输出，stdout 只有 JSON |
@@ -1042,7 +1056,10 @@ python3 deploy.py --json | python3 -m json.tool | head -40
 # 1. 依赖（Arch 系示例，其他发行版换包名）
 sudo pacman -S mpv yt-dlp git deno python wl-clipboard xclip zenity
 
-# 2. 自检
+# 2. 从 Release 下载 unix 包解包，交互安装
+bash install.sh
+
+# 或者直接用仓库本体（git clone 到 ~/.config/mpv 后）：
 cd ~/.config/mpv
 python3 deploy.py
 
@@ -1050,57 +1067,58 @@ python3 deploy.py
 mpv --force-window=yes
 ```
 
-本机结果：`mpv v0.41.0` / `gpu-next + waylandvk` / PipeWire 1.6.10 /
+本机结果：`mpv v0.42.0` / `gpu-next + waylandvk` / PipeWire 1.6.12 /
 `wl-copy` + `wl-paste` 齐备；`vsmlrt` 缺失 → RIFE 补帧为 `degraded`。
 
-### Windows（待实测）
+### Windows（安装器已过 CI，真机待实测）
 
 ```powershell
-# 1. mpv：把 mpv.exe 放进 PATH，或在配置目录旁放 portable_config
+# 1. mpv：winget install mpv.mpv（或把 mpv.exe 放进 PATH）
 mpv --version
-mpv --hwdec=help        # 期望看到 d3d11va / dxva2，本机无法代你确认
+mpv --hwdec=help        # 期望看到 d3d11va / dxva2，真机无法代你确认
 
-# 2. Python 3.9+ 与 git
-py -3 --version
-git --version
+# 2. 从 Release 下载 windows 包解包，双击 install.bat
+#    或命令行：powershell -ExecutionPolicy Bypass -File install.ps1
 
-# 3. 自检（配置目录通常是 %APPDATA%\mpv）
+# 3. 手动路径（不用安装器时）：
 cd $env:APPDATA\mpv
 py -3 deploy.py --check --fonts-dir "$env:LOCALAPPDATA\Microsoft\Windows\Fonts\MFGA"
-
-# 4. 在线媒体 venv 必须用 Windows 解释器重建
-py -3 -m venv online-media\runtime
-online-media\runtime\Scripts\python.exe -m pip install -r online-media\requirements.txt
+# venv 一条命令重建（install.bat 内部也是调它）：
+py -3 deploy.py --prepare --rebuild-venv --skip-fonts
 ```
 
 注意三点：
 
 1. **venv 的解释器是 `Scripts\python.exe`**，不是 Linux 的 `bin/python3`；
-   仓库里现存的 `online-media/runtime-manifest.json` 声明 `windows-x86_64`，
-   与当前 Linux venv 不一致时 `deploy.py` 会报 `degraded`。
+   `deploy.py --rebuild-venv` 会按平台选对路径并回写
+   `online-media/runtime-manifest.json` 的 `architecture`（Windows `AMD64` 已归一化为
+   `x86_64`，不会误报 degraded）。
 2. **`scripts/manager.lua` 的 `replace` 模式在 Windows 上只按「安全检查」对待**：
    它会暂存、备份再整体替换目录，遇到本地修改会保护性跳过。真正会动文件，
    想稳妥就在 `manager.json` 里把该来源改成 `check`（只比较、不覆盖）。
 3. 剪贴板走 PowerShell `Get-Clipboard` / `Set-Clipboard`
    （`script-modules/extended-menu.lua`、`scripts/uosc/lib/utils.lua`），
-   未在 Windows 上实测。
+   未在 Windows 真机上实测。
 
-### macOS（待实测）
+### macOS（安装器已过 CI，真机待实测）
 
 ```bash
 brew install mpv yt-dlp git deno python
+
+# 从 Release 下载 unix 包解包，交互安装：
+bash install.sh
+
+# 或手动：
 cd ~/.config/mpv
 python3 deploy.py --check --fonts-dir ~/Library/Fonts/MFGA
-
-# venv 用 macOS 的 bin/python3 重建
-python3 -m venv online-media/runtime
-online-media/runtime/bin/python3 -m pip install -r online-media/requirements.txt
+python3 deploy.py --prepare --rebuild-venv --skip-fonts
 ```
 
 macOS 侧只有 `cocoa + VideoToolbox`：`platform.conf` 的 `[platform-macos]` 不设
 `gpu-context`（交给 mpv 自选），`hwdec=videotoolbox,auto-copy-safe`。剪贴板分支
 是 `pbcopy` / `pbpaste`（`extended-menu.lua`）与 `osascript`
-（`scripts/screenshot-to-clipboard.lua`），同样未实测。
+（`scripts/screenshot-to-clipboard.lua`），同样未实测。macOS 通常没有 fontconfig，
+`deploy.py` 的 `fc-match` 交叉验证会自动跳过。
 
 ### 必装与可选依赖
 
