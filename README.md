@@ -192,12 +192,15 @@ luac -p scripts/uosc/main.lua \
 
 ```text
 vo=gpu-next
-gpu-context=waylandvk
+gpu-context=auto
 hwdec=auto-safe
 hwdec-codecs=all
 ```
 
-这套设置适合 Wayland + Vulkan 环境。`auto-safe` 优先保证硬解兼容性，
+`gpu-context=auto` 在 Wayland 会话下由 mpv 自动选 `waylandvk`，X11 选 `x11vk`，
+Windows / macOS 按各自 GPU API 自选；不能写死 `waylandvk`，因为它只在 Linux 构建的
+选项表里，写进共享配置会让 Windows/macOS 的 mpv 解析配置时报错。
+`auto-safe` 优先保证硬解兼容性，
 `hwdec-codecs=all` 允许全功能构建尝试更多编码格式。高负载的 8K、高帧率
 内容会通过条件 profile 降低后处理或切换到音频同步，减少掉帧风险。
 
@@ -1071,7 +1074,7 @@ python3 deploy.py
 mpv --force-window=yes
 ```
 
-本机结果：`mpv v0.42.0` / `gpu-next + waylandvk` / PipeWire 1.6.12 /
+本机结果：`mpv v0.42.0` / `gpu-next + gpu-context=auto → waylandvk` / PipeWire 1.6.12 /
 `wl-copy` + `wl-paste` 齐备；`vsmlrt` 缺失 → RIFE 补帧为 `degraded`。
 
 ### Windows（安装器已过 CI，真机待实测）
@@ -1145,8 +1148,8 @@ macOS 侧只有 `cocoa + VideoToolbox`：`platform.conf` 的 `[platform-macos]` 
 - **补帧 / AI 超分**：依赖 VapourSynth 插件与显卡后端，`vsmlrt`、TensorRT、模型文件
   缺一不可，且要按显卡选后端（`ncnn` / `ort_cuda` / `trt`）。
 - **剪贴板**：三平台实现完全不同，Windows / macOS 分支未实测。
-- **渲染上下文**：Linux 配置写死 `gpu-context=waylandvk`；X11 会话下需要改成
-  `x11vk` 或删掉该行（`platform.conf` 注释里已写明）。
+- **渲染上下文**：`platform.conf` 统一 `gpu-context=auto`（Wayland 自动选
+  `waylandvk`，X11 选 `x11vk`，Windows / macOS 按 GPU API 自选）。
 - **Windows 的 `manager.lua replace`**：只做安全检查与备份替换，不代表上游目录可以
   无条件覆盖本地改动。
 
@@ -1181,8 +1184,8 @@ macOS 侧只有 `cocoa + VideoToolbox`：`platform.conf` 的 `[platform-macos]` 
 
 ## 依赖与注意事项
 
-- `vo=gpu-next` 和 `gpu-context=waylandvk` 适用于 Wayland；在 X11 或 Windows
-  环境中需要调整 GPU context。
+- `vo=gpu-next` 适用于三平台；`gpu-context=auto` 会在 Wayland 解析为 `waylandvk`、
+  X11 解析为 `x11vk`、Windows/macOS 交给 mpv 自选。
 - `hwdec=auto-safe` 不能保证所有显卡驱动和编码格式都能硬解。遇到画面异常时，
   可用 `--hwdec=no` 临时排查。
 - `dynamic-crop.lua` 只处理视频流。播放音乐封面或单张图片时看到
