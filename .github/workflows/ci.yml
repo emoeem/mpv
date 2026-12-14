@@ -87,5 +87,26 @@ jobs:
         run: python -m unittest discover -s tests/python -v
         # 无 mpv 的 runner 上 deploy.py 预期退出码 2 (mpv 关键缺失), 测试已按此断言
 
+  macos-static:
+    name: macOS 静态验证 (deploy schema / 契约 / 安全)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    needs: static-and-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 契约 / 安全 / deploy schema 测试 (Python 标准库)
+        run: python3 -m unittest discover -s tests/python -v
+        # 无 mpv 的 runner 上 deploy.py 预期退出码 2 (mpv 关键缺失), 测试已按此断言
+
+      - name: deploy.py macOS 分支冒烟 (无 mpv, 预期退出码 2)
+        run: |
+          python3 deploy.py --check --skip-fonts; code=$?
+          echo "exit=$code"
+          test "$code" -eq 2
+
+      - name: install.sh 语法检查
+        run: bash -n packaging/install.sh
+
 # 以下检查按路线图属"硬件手动测试", 不在本工作流假装验证:
 #   GPU 硬解 / Vulkan / 插帧 / HDR 实测 -> 宿主机手动: tests/integration/mpv-smoke.sh + deploy.py --check

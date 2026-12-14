@@ -1,0 +1,7 @@
+# 在线媒体 resolver 依赖（deploy.py --rebuild-venv 与 README 三平台部署共用）。
+# 按平台重建 venv 后安装：
+#   Linux/macOS: online-media/runtime/bin/pip install -r online-media/requirements.txt
+#   Windows:     online-media\runtime\Scripts\python.exe -m pip install -r online-media\requirements.txt
+streamlink
+websocket-client
+yt-dlp

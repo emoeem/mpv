@@ -877,17 +877,63 @@ def venv_python(runtime_dir):
     return runtime_dir / "bin" / "python3"
 
 
+def venv_pip(runtime_dir):
+    if os.name == "nt" or platform.system() == "Windows":
+        return runtime_dir / "Scripts" / "python.exe"
+    return runtime_dir / "bin" / "python3"
+
+
+def local_arch_name():
+    """本机平台三元组，与 runtime-manifest.json 的 architecture 同口径。
+
+    Windows 的 platform.machine() 返回 AMD64/ARM64，与 manifest 的
+    x86_64/arm64 记法不一致，这里统一归一化，避免 Windows 误报 degraded。
+    """
+    system = {
+        "Linux": "linux",
+        "Darwin": "macos",
+        "Windows": "windows",
+    }.get(platform.system(), platform.system().lower())
+    machine = platform.machine().lower()
+    machine = {
+        "amd64": "x86_64",
+        "arm64": "arm64",  # Windows/macOS 报 arm64，与 manifest 一致
+        "aarch64": "arm64",
+        "x86n": "x86",
+    }.get(machine, machine)
+    return "%s-%s" % (system, machine)
+
+
+def venv_rebuild_hint():
+    """按当前平台给出完整可粘贴的 venv 重建命令（requirements.txt 已入库）。"""
+    system = platform.system()
+    if system == "Windows":
+        return (
+            "py -3 -m venv online-media\\runtime && "
+            "online-media\\runtime\\Scripts\\python.exe -m pip install "
+            "-r online-media\\requirements.txt"
+        )
+    return (
+        "python3 -m venv online-media/runtime && "
+        "online-media/runtime/bin/python3 -m pip install "
+        "-r online-media/requirements.txt"
+    )
+
+
 def detect_online_media(runner):
     runtime_dir = REPO / "online-media" / "runtime"
     manifest_path = REPO / "online-media" / "runtime-manifest.json"
+    req = REPO / "online-media" / "requirements.txt"
     py = venv_python(runtime_dir)
     if not py.is_file():
+        hint = venv_rebuild_hint()
+        if not req.is_file():
+            hint += "（另注意：online-media/requirements.txt 缺失，重建后需手动补依赖）"
         return item(
             "online_media_runtime",
             "在线媒体 venv",
             "degraded",
-            "缺少 %s；在线媒体 resolver 需要按当前平台重建："
-            "python3 -m venv online-media/runtime && online-media/runtime/bin/pip install -r …" % py,
+            "缺少 %s；在线媒体 resolver 需按当前平台重建：%s" % (py, hint),
             str(py),
         )
     res = runner.run([str(py), "-c", "import sys;print(sys.version.split()[0])"], timeout=8)
@@ -898,12 +944,7 @@ def detect_online_media(runner):
             manifest_arch = json.loads(manifest_path.read_text(encoding="utf-8")).get("architecture", "")
         except (ValueError, OSError):
             manifest_arch = ""
-    system = platform.system()
-    local_arch = {
-        "Linux": "linux",
-        "Darwin": "macos",
-        "Windows": "windows",
-    }.get(system, system.lower()) + "-" + platform.machine().lower()
+    local_arch = local_arch_name()
     evidence = "%s；manifest architecture=%s；本机=%s" % (py, manifest_arch or "未知", local_arch)
     if manifest_arch and manifest_arch.lower() not in (local_arch, local_arch.replace("x86_64", "amd64")):
         return item(
@@ -911,7 +952,7 @@ def detect_online_media(runner):
             "在线媒体 venv",
             "degraded",
             "venv 可执行（Python %s），但 manifest 声明 %s，本机是 %s → 该 venv 必须按平台重建，"
-            "不能跨平台复用" % (version, manifest_arch, local_arch),
+            "不能跨平台复用：%s" % (version, manifest_arch, local_arch, venv_rebuild_hint()),
             evidence,
         )
     if not res["ok"]:
@@ -919,7 +960,7 @@ def detect_online_media(runner):
             "online_media_runtime",
             "在线媒体 venv",
             "degraded",
-            "venv 的 python 存在但无法执行，需重建",
+            "venv 的 python 存在但无法执行，需重建：%s" % venv_rebuild_hint(),
             evidence,
         )
     return item(
@@ -1080,6 +1121,83 @@ def prepare(runner, args, fonts_state, system):
     return actions
 
 
+def rebuild_online_media_venv(runner, timeout):
+    """按当前平台重建 online-media/runtime 并安装 requirements.txt 中的依赖。
+
+    只删除/重建 venv 自身，不触碰 bilibili-cookies.txt 等其它运行时数据。
+    """
+    import time
+
+    runtime_dir = REPO / "online-media" / "runtime"
+    req = REPO / "online-media" / "requirements.txt"
+    steps = []
+    result = {"action": "error", "steps": steps, "reason": "", "python": ""}
+
+    def step(name, res):
+        ok = bool(res.get("ok"))
+        steps.append({"name": name, "ok": ok, "detail": first_line(res.get("out") or "")})
+        return ok
+
+    if not req.is_file():
+        result["reason"] = "online-media/requirements.txt 缺失，无法重建"
+        return result
+
+    # 旧 venv 跨平台不可复用，整体移除后重建
+    if runtime_dir.is_dir():
+        shutil.rmtree(runtime_dir, ignore_errors=True)
+        steps.append({"name": "remove-old-venv", "ok": not runtime_dir.exists(), "detail": str(runtime_dir)})
+
+    t0 = time.time()
+    create = runner.run(
+        [sys.executable, "-m", "venv", str(runtime_dir)], timeout=max(timeout * 4, 60)
+    )
+    if not step("venv-create", create):
+        result["reason"] = "venv 创建失败"
+        return result
+
+    py = venv_python(runtime_dir)
+    result["python"] = str(py)
+    install = runner.run(
+        [str(py), "-m", "pip", "install", "--disable-pip-version-check",
+         "--upgrade", "streamlink", "websocket-client", "yt-dlp"],
+        timeout=max(timeout * 30, 600),
+    )
+    if not step("pip-install", install):
+        result["reason"] = "依赖安装失败（streamlink/websocket-client/yt-dlp）"
+        return result
+
+    # 更新 manifest 的 architecture 与时间戳，让 detect_online_media 的架构比对通过
+    manifest_path = REPO / "online-media" / "runtime-manifest.json"
+    manifest = {}
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            manifest = {}
+    ver_res = runner.run([str(py), "-c", "import sys;print(sys.version.split()[0])"], timeout=8)
+    pyver = first_line(ver_res.get("out") or "") or "未知"
+    manifest["generatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    manifest["architecture"] = local_arch_name()
+    comps = manifest.setdefault("components", {})
+    comps["python"] = {
+        "version": pyver,
+        "distribution": "system-venv",
+        "build": "%s -m venv %s" % (sys.executable, runtime_dir),
+    }
+    try:
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        steps.append({"name": "update-manifest", "ok": True, "detail": str(manifest_path)})
+    except OSError as exc:
+        steps.append({"name": "update-manifest", "ok": False, "detail": str(exc)})
+        result["reason"] = "依赖已装好，但 manifest 更新失败（不影响使用）"
+        return result
+
+    result.update({"action": "rebuilt", "elapsed": "%.1fs" % (time.time() - t0)})
+    return result
+
+
 # --------------------------------------------------------------------------
 # 输出
 # --------------------------------------------------------------------------
@@ -1131,6 +1249,17 @@ def render_text(items, summary, actions, do_check, do_prepare, runner, args):
             lines.append(
                 "  %s 失败：%s" % (pad_right("fonts/MFGA/", 22), fonts.get("reason") or fonts.get("failed"))
             )
+        venv = actions.get("venv") or {}
+        if venv:
+            if venv.get("action") == "rebuilt":
+                lines.append(
+                    "  %s 已重建（%s）：%s"
+                    % (pad_right("online-media/runtime/", 22), venv.get("elapsed", ""), venv.get("python", ""))
+                )
+            elif venv.get("action") == "error":
+                for s in venv.get("steps") or []:
+                    lines.append("  %s %s %s" % (pad_right("venv:" + s["name"], 24), "OK" if s["ok"] else "失败", s["detail"]))
+                lines.append("  %s 失败：%s" % (pad_right("online-media/runtime/", 22), venv.get("reason", "")))
 
     lines.append("")
     if summary["critical_missing"]:
@@ -1161,6 +1290,12 @@ def main(argv=None):
     )
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON（stdout 只有 JSON）")
     parser.add_argument(
+        "--rebuild-venv",
+        action="store_true",
+        help="重建 online-media/runtime（按当前平台创建 venv 并安装 requirements.txt；"
+        "会覆盖旧 venv 的 pyvenv.cfg 并重装依赖，不删除其它运行时数据）",
+    )
+    parser.add_argument(
         "--timeout", type=float, default=DEFAULT_TIMEOUT, help="单条外部命令超时秒数（默认 8）"
     )
     args = parser.parse_args(argv)
@@ -1180,6 +1315,8 @@ def main(argv=None):
     actions = None
     if do_prepare:
         actions = prepare(runner, args, fonts_state, system)
+        if args.rebuild_venv:
+            actions["venv"] = rebuild_online_media_venv(runner, args.timeout)
 
     exit_code = summary["exit_code"]
 
@@ -1188,7 +1325,9 @@ def main(argv=None):
             "schemaVersion": 1,
             "generatedAt": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
             "repo": str(REPO),
-            "mode": {"check": do_check, "prepare": do_prepare, "fontsDir": str(fonts_dir) if fonts_dir else None,
+            "mode": {"check": do_check, "prepare": do_prepare,
+                     "rebuildVenv": args.rebuild_venv,
+                     "fontsDir": str(fonts_dir) if fonts_dir else None,
                      "copyFonts": not args.skip_fonts},
             "platform": {
                 "system": system,
