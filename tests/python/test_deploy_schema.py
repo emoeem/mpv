@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 REPO = Path(__file__).resolve().parents[2]
 DEPLOY = REPO / "deploy.py"
@@ -91,23 +91,32 @@ class VenvPathContract(unittest.TestCase):
     """venv 解释器路径必须按平台分叉 (路线图 6.2-4)。"""
 
     def test_venv_python_windows(self):
-        # venv_python 按运行平台分支, 用 monkeypatch 验证 Windows 布局
-        saved = deploy.platform.system
+        # venv_python 按运行平台分支, 用 monkeypatch 验证 Windows 布局。
+        # WindowsPath 不能在 POSIX 实例化, 用 PureWindowsPath 断言拼接结果。
+        saved_system = deploy.platform.system
+        saved_os_name = deploy.os.name
         try:
             deploy.platform.system = lambda: "Windows"
-            got = str(deploy.venv_python(Path("D:/mpv/runtime"))).replace("\\", "/")
-            self.assertEqual(got, "D:/mpv/runtime/Scripts/python.exe")
+            deploy.os.name = "nt"
+            got = str(deploy.venv_python(PureWindowsPath("D:/mpv/runtime")))
         finally:
-            deploy.platform.system = saved
+            deploy.platform.system = saved_system
+            deploy.os.name = saved_os_name
+        self.assertEqual(
+            got.replace("\\", "/"), PureWindowsPath("D:/mpv/runtime/Scripts/python.exe").as_posix()
+        )
 
     def test_venv_python_posix(self):
-        saved = deploy.platform.system
+        saved_system = deploy.platform.system
+        saved_os_name = deploy.os.name
         try:
             deploy.platform.system = lambda: "Linux"
+            deploy.os.name = "posix"
             self.assertEqual(str(deploy.venv_python(Path("/home/u/mpv/runtime"))),
                              "/home/u/mpv/runtime/bin/python3")
         finally:
-            deploy.platform.system = saved
+            deploy.platform.system = saved_system
+            deploy.os.name = saved_os_name
 
 
 class JsonSchemaContract(unittest.TestCase):

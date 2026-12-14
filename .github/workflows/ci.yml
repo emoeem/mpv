@@ -55,8 +55,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install mpv + ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv ffmpeg
+      - name: Install mpv + ffmpeg + luasocket
+        # simple-mpv-webui require("socket")：CI runner 没有 luasocket 会把整个
+        # 冒烟判 FAIL；本机 (Arch) 靠 lua51-socket 通过，CI 装等价包
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv ffmpeg lua-socket
 
       - name: Record mpv version
         run: mpv --version | head -2
@@ -84,6 +86,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 契约 / 安全 / deploy schema 测试 (Python 标准库)
+        # deploy.py 输出 UTF-8 中文；Windows runner 默认 locale 是 cp1252，
+        # capture_output(text=True) 解码会炸，必须强制 UTF-8 IO
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
         run: python -m unittest discover -s tests/python -v
         # 无 mpv 的 runner 上 deploy.py 预期退出码 2 (mpv 关键缺失), 测试已按此断言
 
@@ -101,7 +108,8 @@ jobs:
 
       - name: deploy.py macOS 分支冒烟 (无 mpv, 预期退出码 2)
         run: |
-          python3 deploy.py --check --skip-fonts; code=$?
+          python3 deploy.py --check --skip-fonts || code=$?
+          code=${code:-0}
           echo "exit=$code"
           test "$code" -eq 2
 

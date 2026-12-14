@@ -8,6 +8,8 @@ argv 数组无 shell 注入面/顺序执行/历史记录。
 
 import json
 import os
+import platform
+import shutil
 import signal
 import subprocess
 import sys
@@ -18,6 +20,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 MANAGER = REPO / "online-media" / "download_manager.py"
+
+# ManagerHarness 的下载桩是 bash 脚本 (shebang 直接 exec)，没有 bash 的平台
+# (Windows runner) 无法端到端驱动 manager，整类跳过，不假装测试通过。
+BASH_MISSING = shutil.which("bash") is None
 
 FAKE_YTDL = """#!/usr/bin/env bash
 # 伪造 yt-dlp: 记录 argv -> 发进度 -> 延迟 -> 产出文件
@@ -115,6 +121,7 @@ class ManagerHarness:
         return self.proc.returncode
 
 
+@unittest.skipIf(BASH_MISSING, "下载桩是 bash 脚本, 无 bash 平台跳过 (Windows)")
 class DownloadManagerTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="dlmgr-test-")
@@ -213,6 +220,10 @@ class DownloadManagerTests(unittest.TestCase):
 
     def test_orphan_guard_dead_mpv_pid_exits(self):
         """--mpv-pid 指向已消亡进程: manager 必须快速退出 (防孤儿竞争 spool)。"""
+        if platform.system() == "Windows":
+            # Windows os.kill(pid, 0) 不可靠 (OSError 分支恒按存活处理),
+            # 孤儿守卫的 Windows 语义交由 mpv 侧 abort 收尾, 不在 CI 假装验证
+            self.skipTest("Windows os.kill(pid,0) 不可靠, 守卫语义由 mpv abort 兜底")
         dead_pid = 4194303  # 远超常规 PID 范围, 视为不存在
         proc = subprocess.run(
             [sys.executable, str(MANAGER), "run",
@@ -224,6 +235,8 @@ class DownloadManagerTests(unittest.TestCase):
 
     def test_orphan_guard_live_pid_stays(self):
         """--mpv-pid 指向存活进程 (本测试进程): manager 持续运行, 靠 SIGTERM 收尾。"""
+        if platform.system() == "Windows":
+            self.skipTest("Windows os.kill(pid,0) 不可靠, 守卫语义由 mpv abort 兜底")
         spool = self.tmp / "spool-live"
         spool.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
