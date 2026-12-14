@@ -1,6 +1,12 @@
 @echo off
-rem mpv-Emo Windows 安装器入口：转发到 install.ps1
-rem 用法：双击本文件，或在命令行执行 install.bat
-rem 需要参数时（--Dir / --Check / --SkipVenv / --All）用 PowerShell 直接调 install.ps1
+rem mpv-Emo Windows installer launcher. Forwards arguments to install.ps1.
+rem Usage: double-click, or run install.bat from a command prompt.
+rem Options (-Dir PATH / -Check / -SkipVenv / -All) are passed through.
+if "%~1"=="--help-selftest" goto selftest
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" %*
+set "RC=%ERRORLEVEL%"
 pause
+exit /b %RC%
+:selftest
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -HelpSelftest
+exit /b %ERRORLEVEL%

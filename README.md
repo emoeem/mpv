@@ -996,14 +996,18 @@ profile：着色器配置组（`[动画]`、`[AnimeJaNai]` 等）用 `glsl-shade
 分发走两条路，由 GitHub Actions 自动构建：
 
 - **Windows**：推 `v*` tag（或 Actions 页手动跑 `Release` 工作流）后，Releases 页
-  下载 `mpv-emo-config-windows-<版本>.zip`，解包后**双击 `install.bat`** 交互安装
-  （自动选 `portable_config` 或 `%APPDATA%\mpv`，备份旧文件，检测依赖，可选重建 venv）。
+  下载 `mpv-emo-windows-<版本>.zip`。包内自带 `mpv.exe` / `mpv.com` /
+  `d3dcompiler_43.dll`（上游 shinchiro 构建）与 `portable_config/` 全部配置，
+  **解压后直接双击 `mpv.exe` 即用**（mpv 便携模式会自动加载同目录的
+  `portable_config/`）。需要装到 `%APPDATA%\mpv` 时，进入 `portable_config/` 双击
+  `install.bat` 交互安装（备份旧文件、检测依赖、可选重建 venv）。
 - **Linux / macOS**：下载 `mpv-emo-config-unix-<版本>.zip`，解包后
   `bash install.sh` 交互安装（选安装目录、备份、`deploy.py --prepare`、可选重建 venv）；
   无 tty 场景可用 `bash install.sh --all` 直装或 `--check` 只检测。
 
-每个 Release 附 `SHA256SUMS.txt`；工作流在发布前会用 ubuntu 的 mpv 冒烟加载包内配置、
-在 Windows/macOS runner 上跑 `deploy.py` schema 验证。
+每个 Release 附 `SHA256SUMS.txt`；工作流在发布前会用 ubuntu 的 mpv 冒烟加载包内配置，
+并在 Windows runner 上解包便携包验证自带 `mpv.exe --version`、`deploy.py` 能识别
+`portable_config` 旁的 `mpv.exe`、`install.bat --help-selftest` 通过。
 
 `deploy.py` 是仓库自带的自检与准备脚本：只用 Python 标准库，要求 Python 3.9+，
 检测结果分 `available` / `degraded` / `unavailable` / `unverified` 四态，不会

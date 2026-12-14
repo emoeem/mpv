@@ -193,7 +193,23 @@ def detect_platform(session):
 # --------------------------------------------------------------------------
 
 
+def ensure_bundled_mpv_on_path():
+    """便携包场景：mpv.exe 位于配置目录旁（REPO 或 REPO.parent），补进 PATH。
+
+    Windows 便携包布局：mpv-emo-windows-<ver>/{mpv.exe, portable_config/}
+    REPO = .../portable_config，mpv.exe 在 REPO.parent；也有直接放 REPO 内的可能。
+    """
+    if shutil.which("mpv") or shutil.which("mpv.exe"):
+        return
+    for cand_dir in (REPO, REPO.parent):
+        for name in ("mpv.exe", "mpv.com"):
+            if (cand_dir / name).is_file():
+                os.environ["PATH"] = str(cand_dir) + os.pathsep + os.environ.get("PATH", "")
+                return
+
+
 def detect_mpv(runner):
+    ensure_bundled_mpv_on_path()
     path = shutil.which("mpv") or shutil.which("mpv.exe")
     if not path:
         return item(
@@ -1003,6 +1019,7 @@ def detect_runtime_dirs():
 
 
 def detect_all(runner, system, session, explicit_fonts_dir):
+    ensure_bundled_mpv_on_path()
     ao_res = runner.run(["mpv", "--ao=help"])
     ao_list = parse_option_help(ao_res["out"])
     fonts_item, fonts_state = detect_fonts_user(runner, system, explicit_fonts_dir)

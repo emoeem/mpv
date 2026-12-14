@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   mpv-Emo 交互式安装器（Windows）
 .DESCRIPTION
@@ -11,14 +11,15 @@ param(
     [string]$Dir = "",
     [switch]$Check,
     [switch]$SkipVenv,
-    [switch]$All  # 全部默认项直装，不询问
+    [switch]$All,         # 全部默认项直装，不询问
+    [switch]$HelpSelftest # 仅做 syntax/环境校验（CI 用），不做任何安装动作
 )
 
 $ErrorActionPreference = "Stop"
 
-# --help-selftest: 仅做语法/环境校验后退出（CI 用）
-if ($args -contains "--help-selftest") {
-    Write-Output "install.bat syntax OK; PSVersion=$($PSVersionTable.PSVersion)"
+# --help-selftest / -HelpSelftest: 仅做语法/环境校验后退出（CI 用）
+if ($HelpSelftest -or ($args -contains "--help-selftest")) {
+    Write-Output "install.ps1 syntax OK; PSVersion=$($PSVersionTable.PSVersion)"
     exit 0
 }
 
@@ -71,12 +72,12 @@ if ((Test-Path $Dir) -and (Get-ChildItem $Dir -Force | Select-Object -First 1)) 
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     Write-Host "  目标目录非空，先备份既有文件 → $backup"
     Get-ChildItem $Dir -Force | Where-Object {
-        $_.Name -notin @("install.bat", "install.sh") -and $_.Name -notlike "install-backup-*"
+        $_.Name -notin @("install.bat", "install.sh", "install.ps1") -and $_.Name -notlike "install-backup-*"
     } | Copy-Item -Destination $backup -Recurse -Force -ErrorAction SilentlyContinue
 }
 New-Item -ItemType Directory -Path $Dir -Force | Out-Null
 
-$exclude = @("install.bat", "install.sh")
+$exclude = @("install.bat", "install.sh", "install.ps1")
 Get-ChildItem $Src -Force | Where-Object { $_.Name -notin $exclude } | ForEach-Object {
     Copy-Item $_.FullName -Destination $Dir -Recurse -Force
 }

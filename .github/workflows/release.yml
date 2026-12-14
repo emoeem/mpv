@@ -1,8 +1,8 @@
 name: Release
 
 # 产物分发：
-#  - Windows：mpv-emo-config-windows-<ref>.zip（配置 + 交互式安装器 + deploy 自检）
-#  - Linux/macOS：mpv-emo-config-unix-<ref>.zip（同包，用户跑 install.sh 交互安装）
+#  - Windows：mpv-emo-windows-<ref>.zip（自带 mpv.exe/mpv.com/d3dcompiler + portable_config 全部配置，解压双击即用）
+#  - Linux/macOS：mpv-emo-config-unix-<ref>.zip（配置 + install.sh 交互安装）
 # 触发：推 v* tag，或 Actions 页手动 workflow_dispatch。
 
 on:
@@ -24,6 +24,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: 安装 7z（解包上游 Windows mpv 构建）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full
 
       - name: 打包（配置 + 安装器，排除运行时数据与本地凭据）
         run: |
@@ -50,14 +53,33 @@ jobs:
             --exclude 'script-opts/trakt_scrobble.conf' \
             ./ "dist/mpv-emo-config-${VERSION}/"
 
-          # 三平台安装器都进包：Windows 双击 install.bat，Linux/macOS 跑 install.sh
+          # 三平台安装器都进包：Windows 双击 install.bat（转发 install.ps1），Linux/macOS 跑 install.sh
           cp packaging/install.sh "dist/mpv-emo-config-${VERSION}/install.sh"
           cp packaging/install.bat "dist/mpv-emo-config-${VERSION}/install.bat"
+          cp packaging/install.ps1 "dist/mpv-emo-config-${VERSION}/install.ps1"
+
+          # ---- Windows 完整便携包：上游 mpv.exe + portable_config ----
+          MPV_URL=$(curl -fsSL https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^mpv-x86_64-[0-9].*\\.7z$")) | .browser_download_url' | head -n1)
+          echo "mpv Windows build: $MPV_URL"
+          test -n "$MPV_URL"
+          curl -fsSL -o mpv-win.7z "$MPV_URL"
+          7z x -y -ompv-win mpv-win.7z >/dev/null
+          test -f mpv-win/mpv.exe && test -f mpv-win/mpv.com
+
+          WIN_DIR="dist/mpv-emo-windows-${VERSION}"
+          mkdir -p "$WIN_DIR"
+          cp mpv-win/mpv.exe mpv-win/mpv.com "$WIN_DIR/"
+          cp mpv-win/d3dcompiler_43.dll "$WIN_DIR/"
+          mkdir -p "$WIN_DIR/mpv"
+          cp mpv-win/mpv/fonts.conf "$WIN_DIR/mpv/"
+          # portable_config = mpv 便携模式自动加载的配置目录
+          cp -a "dist/mpv-emo-config-${VERSION}" "$WIN_DIR/portable_config"
 
           cd dist
-          zip -qr "mpv-emo-config-windows-${VERSION}.zip" "mpv-emo-config-${VERSION}/"
-          cp "mpv-emo-config-windows-${VERSION}.zip" "mpv-emo-config-unix-${VERSION}.zip"
-          sha256sum mpv-emo-config-*.zip > SHA256SUMS.txt
+          zip -qr "mpv-emo-config-unix-${VERSION}.zip" "mpv-emo-config-${VERSION}/"
+          zip -qr "mpv-emo-windows-${VERSION}.zip" "mpv-emo-windows-${VERSION}/"
+          sha256sum mpv-emo-*.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: 上传构建产物
@@ -65,7 +87,7 @@ jobs:
         with:
           name: mpv-emo-config-${{ github.ref_name }}
           path: |
-            dist/mpv-emo-config-*.zip
+            dist/mpv-emo-*.zip
             dist/SHA256SUMS.txt
           retention-days: 14
 
@@ -74,7 +96,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/mpv-emo-config-*.zip
+            dist/mpv-emo-*.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
 
@@ -98,20 +120,21 @@ jobs:
           set -euo pipefail
           cd artifact
           ls -la
-          # 校验 SHA256SUMS 与实际文件一致（windows 与 unix 包内容相同，验一个）
-          HASH_LINE=$(grep 'mpv-emo-config-windows-' SHA256SUMS.txt)
+          # 校验 SHA256SUMS 与实际文件一致
+          HASH_LINE=$(grep 'mpv-emo-config-unix-' SHA256SUMS.txt)
           FILE=$(echo "$HASH_LINE" | awk '{print $2}')
           echo "$HASH_LINE" | sha256sum -c -
           unzip -q "$FILE" -d pkg
           PKG_DIR=$(find pkg -maxdepth 1 -type d -name 'mpv-emo-config-*')
           test -f "$PKG_DIR/install.sh"
           test -f "$PKG_DIR/install.bat"
+          test -f "$PKG_DIR/install.ps1"
           test -f "$PKG_DIR/deploy.py"
           test -f "$PKG_DIR/mpv.conf"
           CONFIG_DIR="$PWD/$PKG_DIR" bash "$PKG_DIR/tests/integration/mpv-smoke.sh" mpv
 
   verify-windows:
-    name: Windows 包自检 (deploy schema)
+    name: Windows 便携包自检（自带 mpv.exe）
     runs-on: windows-latest
     timeout-minutes: 15
     needs: package
@@ -122,20 +145,32 @@ jobs:
           name: mpv-emo-config-${{ github.ref_name }}
           path: artifact
 
-      - name: 解包并跑 deploy.py（无 mpv 环境，预期退出码 2）
+      - name: 解包并验证自带 mpv.exe 与 portable_config
         shell: pwsh
         run: |
           cd artifact
-          $hashLine = (Get-Content SHA256SUMS.txt | Select-String 'mpv-emo-config-windows-').Line
+          $hashLine = (Get-Content SHA256SUMS.txt | Select-String 'mpv-emo-windows-').Line
           $file = ($hashLine -split '\s+')[1]
           $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
           $expected = ($hashLine -split '\s+')[0]
           if ($actual -ne $expected) { throw "SHA256 mismatch: $file" }
           Expand-Archive $file -DestinationPath pkg
-          $pkgDir = (Get-ChildItem pkg -Directory | Where-Object Name -like 'mpv-emo-config-*').FullName
-          # 无 mpv 的 runner：deploy.py 必须以退出码 2 报 mpv 缺失，而不是崩溃
-          python (Join-Path $pkgDir 'deploy.py') --check --skip-fonts
-          if ($LASTEXITCODE -ne 2) { throw "deploy.py 预期退出码 2（mpv 缺失），实际 $LASTEXITCODE" }
+          $pkgDir = (Get-ChildItem pkg -Directory | Where-Object Name -like 'mpv-emo-windows-*').FullName
+          $mpvExe = Join-Path $pkgDir 'mpv.exe'
+          $configDir = Join-Path $pkgDir 'portable_config'
+          if (-not (Test-Path $mpvExe)) { throw "包内缺少 mpv.exe" }
+          if (-not (Test-Path (Join-Path $configDir 'mpv.conf'))) { throw "包内缺少 portable_config/mpv.conf" }
+          if (-not (Test-Path (Join-Path $configDir 'install.ps1'))) { throw "包内缺少 portable_config/install.ps1" }
+          # 自带 mpv.exe 可执行
+          & $mpvExe --version | Select-Object -First 2 | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "包内 mpv.exe --version 失败" }
+          # deploy.py 通过 ensure_bundled_mpv_on_path 发现同目录 mpv.exe，应退出 0
+          $env:PATH = "$pkgDir;$env:PATH"
+          python (Join-Path $configDir 'deploy.py') --check --skip-fonts --json > deploy-check.json
+          if ($LASTEXITCODE -ne 0) { throw "deploy.py 预期退出码 0（自带 mpv），实际 $LASTEXITCODE" }
+          $j = Get-Content deploy-check.json -Raw | ConvertFrom-Json
+          $mpvItem = $j.items | Where-Object { $_.id -eq 'mpv' }
+          if ($mpvItem.status -ne 'available') { throw "deploy.py 未识别自带 mpv: $($mpvItem.status)" }
           # 交互安装器语法可被解析（不实际安装）
-          & cmd /c "call `"$(Join-Path $pkgDir 'install.bat')`" --help-selftest" | Out-Host
+          & cmd /c "call `"$(Join-Path $configDir 'install.bat')`" --help-selftest" | Out-Host
           if ($LASTEXITCODE -ne 0) { throw "install.bat 语法校验失败" }

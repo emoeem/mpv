@@ -92,7 +92,7 @@ if [ "$SRC" != "$TARGET" ] && [ -d "$TARGET" ] && [ -n "$(ls -A "$TARGET" 2>/dev
   mkdir -p "$BACKUP_DIR"
   say "  目标目录非空，先备份既有文件 → $BACKUP_DIR"
   if command -v rsync >/dev/null 2>&1; then
-    rsync -a --ignore-existing --exclude 'install.sh' --exclude 'install.bat' \
+    rsync -a --ignore-existing --exclude 'install.sh' --exclude 'install.bat' --exclude 'install.ps1' \
       --exclude 'install-backup-*' "$TARGET/" "$BACKUP_DIR/"
   else
     find "$TARGET" -maxdepth 1 -type f -exec cp -p {} "$BACKUP_DIR/" \;
@@ -100,7 +100,7 @@ if [ "$SRC" != "$TARGET" ] && [ -d "$TARGET" ] && [ -n "$(ls -A "$TARGET" 2>/dev
 fi
 mkdir -p "$TARGET"
 if command -v rsync >/dev/null 2>&1; then
-  rsync -a --exclude 'install.sh' --exclude 'install.bat' --exclude 'install-backup-*' \
+  rsync -a --exclude 'install.sh' --exclude 'install.bat' --exclude 'install.ps1' --exclude 'install-backup-*' \
     --exclude '.git/' "$SRC/" "$TARGET/"
 else
   cp -R "$SRC"/. "$TARGET/"
