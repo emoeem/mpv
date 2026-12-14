@@ -620,6 +620,7 @@ class CliEndToEnd(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("ERROR", proc.stdout)
 
+    @unittest.skipIf(os.name == "nt", "Windows 无 SIGTERM, 取消语义按 terminate 兜底")
     def test_sigterm_cancel_no_output(self):
         self.server.state.mode = "ok"
         self.server.state.latency = 30.0

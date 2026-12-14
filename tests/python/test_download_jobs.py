@@ -9,7 +9,6 @@ argv 数组无 shell 注入面/顺序执行/历史记录。
 import json
 import os
 import platform
-import shutil
 import signal
 import subprocess
 import sys
@@ -21,9 +20,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 MANAGER = REPO / "online-media" / "download_manager.py"
 
-# ManagerHarness 的下载桩是 bash 脚本 (shebang 直接 exec)，没有 bash 的平台
-# (Windows runner) 无法端到端驱动 manager，整类跳过，不假装测试通过。
-BASH_MISSING = shutil.which("bash") is None
+# ManagerHarness 的下载桩是 bash 脚本 (shebang 直接 exec)。Windows 不执行 shebang，
+# 即使 Git Bash 在 PATH 里 (GitHub runner 自带) 桩也起不来，整类跳过，不假装测试通过。
+NO_SHEBANG_EXEC = os.name == "nt"
 
 FAKE_YTDL = """#!/usr/bin/env bash
 # 伪造 yt-dlp: 记录 argv -> 发进度 -> 延迟 -> 产出文件
@@ -121,7 +120,7 @@ class ManagerHarness:
         return self.proc.returncode
 
 
-@unittest.skipIf(BASH_MISSING, "下载桩是 bash 脚本, 无 bash 平台跳过 (Windows)")
+@unittest.skipIf(NO_SHEBANG_EXEC, "下载桩是 bash 脚本, Windows 不执行 shebang, 整类跳过")
 class DownloadManagerTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="dlmgr-test-")

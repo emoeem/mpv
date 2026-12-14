@@ -1,9 +1,34 @@
 require 'mp.options'
 require 'mp.msg'
 utils = require 'mp.utils'
-local socket = require("socket")
-local dec64 = require("mime").decode("base64")
-local url = require("socket.url")
+-- 本地补丁（manager.json 为 check 管控，不随上游替换）：
+-- mpv 构建未带 LuaSocket 时（Windows 官方构建、Ubuntu 的 mpv 链接 Lua 5.2
+-- 而 lua-socket 只提供 5.1/5.3/5.4）整体禁用 WebUI 并提示安装方法，
+-- 而不是让整个脚本以 "Lua error: module 'socket' not found" 加载失败。
+local socket, url, dec64
+do
+  local ok, err
+  ok, socket = pcall(require, "socket")
+  if ok then
+    ok, url = pcall(require, "socket.url")
+  end
+  if ok then
+    local mime
+    ok, mime = pcall(require, "mime")
+    if ok and type(mime) == "table" and type(mime.decode) == "function" then
+      dec64 = mime.decode("base64")
+    else
+      ok = false
+    end
+  end
+  if not ok then
+    mp.msg.warn("LuaSocket 不可用，WebUI 已禁用: " .. tostring(err) .. "\n" ..
+      "Linux: 安装与 mpv 所链 Lua 版本一致的 luasocket（Arch: lua52-socket / lua51-socket；" ..
+      "Debian/Ubuntu: lua-socket 仅含 5.1/5.3/5.4）\n" ..
+      "Windows: 下载 luasocket 的 socket/core.dll 放到 scripts/simple-mpv-webui/ 下")
+    return
+  end
+end
 
 local MSG_PREFIX = "[webui] "
 local VERSION = "3.0.0"

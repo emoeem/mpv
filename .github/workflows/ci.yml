@@ -55,10 +55,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install mpv + ffmpeg + luasocket
-        # simple-mpv-webui require("socket")：CI runner 没有 luasocket 会把整个
-        # 冒烟判 FAIL；本机 (Arch) 靠 lua51-socket 通过，CI 装等价包
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv ffmpeg lua-socket
+      - name: Install mpv + ffmpeg
+        # 不装 lua-socket：runner 的 mpv 链接 Lua 5.2，而 Ubuntu 的 lua-socket 只带
+        # 5.1/5.3/5.4，装了也找不到；simple-mpv-webui 已改为缺 LuaSocket 时禁用并告警
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpv ffmpeg
 
       - name: Record mpv version
         run: mpv --version | head -2

@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import unittest
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 REPO = Path(__file__).resolve().parents[2]
 DEPLOY = REPO / "deploy.py"
@@ -107,16 +107,17 @@ class VenvPathContract(unittest.TestCase):
         )
 
     def test_venv_python_posix(self):
+        # 对称地用 PurePosixPath：Windows runner 上 Path() 是 WindowsPath
         saved_system = deploy.platform.system
         saved_os_name = deploy.os.name
         try:
             deploy.platform.system = lambda: "Linux"
             deploy.os.name = "posix"
-            self.assertEqual(str(deploy.venv_python(Path("/home/u/mpv/runtime"))),
-                             "/home/u/mpv/runtime/bin/python3")
+            got = deploy.venv_python(PurePosixPath("/home/u/mpv/runtime"))
         finally:
             deploy.platform.system = saved_system
             deploy.os.name = saved_os_name
+        self.assertEqual(str(got), "/home/u/mpv/runtime/bin/python3")
 
 
 class JsonSchemaContract(unittest.TestCase):
