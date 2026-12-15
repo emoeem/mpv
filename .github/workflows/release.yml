@@ -62,7 +62,10 @@ jobs:
           cp packaging/associate.bat "dist/mpv-emo-config-${VERSION}/associate.bat"
 
           # ---- Windows 完整便携包：上游 mpv.exe + portable_config ----
-          MPV_URL=$(curl -fsSL https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest \
+          # 用 workflow token 调 API，避免共享 runner IP 触发未认证 403 限流
+          MPV_URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest \
             | jq -r '.assets[] | select(.name | test("^mpv-x86_64-[0-9].*\\.7z$")) | .browser_download_url' | head -n1)
           echo "mpv Windows build: $MPV_URL"
           test -n "$MPV_URL"
