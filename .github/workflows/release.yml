@@ -161,10 +161,12 @@ jobs:
           if (-not (Test-Path $mpvExe)) { throw "包内缺少 mpv.exe" }
           if (-not (Test-Path (Join-Path $configDir 'mpv.conf'))) { throw "包内缺少 portable_config/mpv.conf" }
           if (-not (Test-Path (Join-Path $configDir 'install.ps1'))) { throw "包内缺少 portable_config/install.ps1" }
-          # 自带 mpv.exe 可执行（先收完整输出再截前两行：管道里 Select-Object -First
-          # 会提前终止原生进程，Windows 上 $LASTEXITCODE 会变成非 0 误判）
-          $verLines = & $mpvExe --version
-          if ($LASTEXITCODE -ne 0) { throw "包内 mpv.exe --version 失败" }
+          # 自带 mpv 可执行：mpv.exe 是 GUI 子系统（PowerShell 不会等待、不捕获输出、
+          # $LASTEXITCODE 不赋值），控制台校验必须用 CUI 的 mpv.com
+          $mpvCom = Join-Path $pkgDir 'mpv.com'
+          if (-not (Test-Path $mpvCom)) { throw "包内缺少 mpv.com" }
+          $verLines = & $mpvCom --version
+          if ($LASTEXITCODE -ne 0) { throw "包内 mpv.com --version 失败（exit=$LASTEXITCODE）" }
           $verLines | Select-Object -First 2 | Out-Host
           # deploy.py 通过 ensure_bundled_mpv_on_path 发现同目录 mpv.exe，应退出 0
           $env:PATH = "$pkgDir;$env:PATH"
