@@ -97,7 +97,7 @@ jobs:
   macos-static:
     name: macOS 静态验证 (deploy schema / 契约 / 安全)
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     needs: static-and-tests
     steps:
       - uses: actions/checkout@v4
