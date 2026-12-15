@@ -1000,7 +1000,8 @@ profile：着色器配置组（`[动画]`、`[AnimeJaNai]` 等）用 `glsl-shade
 
 - **Windows**：推 `v*` tag（或 Actions 页手动跑 `Release` 工作流）后，Releases 页
   下载 `mpv-emo-windows-<版本>.zip`。包内自带 `mpv.exe` / `mpv.com` /
-  `d3dcompiler_43.dll`（上游 shinchiro 构建）与 `portable_config/` 全部配置，
+  `d3dcompiler_43.dll`（上游 shinchiro 构建）、`vulkan-1.dll`（Vulkan 加载器）与
+  `portable_config/` 全部配置，
   **解压后直接双击 `mpv.exe` 即用**（mpv 便携模式会自动加载同目录的
   `portable_config/`）。需要装到 `%APPDATA%\mpv` 时，进入 `portable_config/` 双击
   `install.bat` 交互安装（备份旧文件、检测依赖、可选重建 venv）。

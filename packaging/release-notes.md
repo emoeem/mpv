@@ -6,7 +6,7 @@
 
 | 设备 | 下载文件 | 形态 | 怎么用 |
 | --- | --- | --- | --- |
-| Windows | `mpv-emo-windows-{{VERSION}}.zip` | 完整便携包（自带 mpv.exe / mpv.com / d3dcompiler_43.dll + `portable_config/`） | 解压后双击 `mpv.exe` 即用 |
+| Windows | `mpv-emo-windows-{{VERSION}}.zip` | 完整便携包（自带 mpv.exe / mpv.com / d3dcompiler_43.dll / vulkan-1.dll + `portable_config/`） | 解压后双击 `mpv.exe` 即用 |
 | Linux | `mpv-emo-config-unix-{{VERSION}}.zip` | 纯配置 + `install.sh` | 解压后 `bash install.sh` 交互安装 |
 | macOS | `mpv-emo-config-unix-{{VERSION}}.zip` | 纯配置 + `install.sh` | 解压后 `bash install.sh` 交互安装（需先 `brew install mpv`） |
 
@@ -75,7 +75,7 @@ Write-Host "SHA256 校验通过"
 
 ### 本版更新
 
-- **三平台自动打包**：GitHub Actions `Release` 工作流按 tag 构建并发布两种包；Windows 便携包内置上游 shinchiro 构建的 `mpv.exe` / `mpv.com` / `d3dcompiler_43.dll` 与 `mpv-icon.ico`，解压即用。
+- **三平台自动打包**：GitHub Actions `Release` 工作流按 tag 构建并发布两种包；Windows 便携包内置上游 shinchiro 构建的 `mpv.exe` / `mpv.com` / `d3dcompiler_43.dll`，并附带 `vulkan-1.dll`（Khronos Vulkan 加载器，修复无 Vulkan 运行时的机器启动报「找不到 vulkan-1.dll」）与 `mpv-icon.ico`，解压即用。
 - **交互式安装器**：`install.sh`（Linux / macOS）与 `install.bat` / `install.ps1`（Windows），支持备份旧配置、`deploy.py --prepare`、在线媒体 venv 重建。
 - **Windows 文件关联**：新增 `associate.bat` / `associate.ps1`，登记 46 个音视频与播放列表扩展名到打开方式 / 默认应用，支持 `-Extensions`、`-MpvExe`、`-DryRun`、`-Uninstall`、`-Machine`。
 - **`deploy.py`**：新增 `--rebuild-venv`（按平台重建 `online-media/runtime` 并回写 manifest 架构）；Windows `AMD64` 归一化为 `x86_64`；补上 `online-media/requirements.txt`；便携包旁 `mpv.exe` 自动识别。

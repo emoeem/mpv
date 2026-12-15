@@ -25,8 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 安装 7z（解包上游 Windows mpv 构建）
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full
+      - name: 安装 7z 与 bsdtar（解包上游 Windows mpv 构建与 Vulkan 加载器）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full libarchive-tools
 
       - name: 打包（配置 + 安装器，排除运行时数据与本地凭据）
         run: |
@@ -73,10 +73,24 @@ jobs:
           7z x -y -ompv-win mpv-win.7z >/dev/null
           test -f mpv-win/mpv.exe && test -f mpv-win/mpv.com
 
+          # 上游 mpv.exe 静态导入 vulkan-1.dll（缺失时启动即弹“找不到 vulkan-1.dll”）。
+          # 从 MSYS2 取 Khronos Vulkan-Loader 构建的 Windows x64 vulkan-1.dll 一并打包。
+          VULKAN_PKG=$(curl -fsSL https://repo.msys2.org/mingw/mingw64/ \
+            | grep -oE 'mingw-w64-x86_64-vulkan-loader-[0-9][^"<]*\.pkg\.tar\.zst' \
+            | grep -v '\.sig$' | sort -uV | tail -n1)
+          echo "vulkan loader pkg: $VULKAN_PKG"
+          test -n "$VULKAN_PKG"
+          curl -fsSL -o vulkan-loader.pkg.tar.zst "https://repo.msys2.org/mingw/mingw64/$VULKAN_PKG"
+          mkdir -p vulkan-pkg
+          bsdtar -xf vulkan-loader.pkg.tar.zst -C vulkan-pkg
+          test -f vulkan-pkg/mingw64/bin/vulkan-1.dll
+
           WIN_DIR="dist/mpv-emo-windows-${VERSION}"
           mkdir -p "$WIN_DIR"
           cp mpv-win/mpv.exe mpv-win/mpv.com "$WIN_DIR/"
           cp mpv-win/d3dcompiler_43.dll "$WIN_DIR/"
+          cp vulkan-pkg/mingw64/bin/vulkan-1.dll "$WIN_DIR/vulkan-1.dll"
+          cp vulkan-pkg/mingw64/share/licenses/vulkan-loader/LICENSE "$WIN_DIR/LICENSE-vulkan-loader.txt"
           cp mpv-win/installer/mpv-icon.ico "$WIN_DIR/mpv-icon.ico"
           mkdir -p "$WIN_DIR/mpv"
           cp mpv-win/mpv/fonts.conf "$WIN_DIR/mpv/"
@@ -174,6 +188,7 @@ jobs:
           $mpvExe = Join-Path $pkgDir 'mpv.exe'
           $configDir = Join-Path $pkgDir 'portable_config'
           if (-not (Test-Path $mpvExe)) { throw "包内缺少 mpv.exe" }
+          if (-not (Test-Path (Join-Path $pkgDir 'vulkan-1.dll'))) { throw "包内缺少 vulkan-1.dll" }
           if (-not (Test-Path (Join-Path $configDir 'mpv.conf'))) { throw "包内缺少 portable_config/mpv.conf" }
           if (-not (Test-Path (Join-Path $configDir 'install.ps1'))) { throw "包内缺少 portable_config/install.ps1" }
           # 自带 mpv 可执行：mpv.exe 是 GUI 子系统（PowerShell 不会等待、不捕获输出、

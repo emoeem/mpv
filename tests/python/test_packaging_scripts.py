@@ -82,6 +82,10 @@ class ReleaseWorkflowContract(unittest.TestCase):
         for name in ("associate.ps1", "associate.bat"):
             self.assertIn('cp packaging/%s' % name, self.text, "release.yml 未把 %s 拷进包" % name)
 
+    def test_windows_package_includes_vulkan_loader(self):
+        self.assertIn("vulkan-1.dll", self.text, "release.yml 未把 vulkan-1.dll 打进 Windows 包")
+        self.assertIn("vulkan-loader", self.text)
+
     def test_windows_verify_covers_association(self):
         self.assertIn("associate.ps1 -DryRun", self.text)
         self.assertIn("associate.ps1 -Uninstall", self.text.replace("& $assocPs1 -Uninstall", "associate.ps1 -Uninstall"))
@@ -89,6 +93,7 @@ class ReleaseWorkflowContract(unittest.TestCase):
 
     def test_release_notes_template(self):
         notes = (PACKAGING / "release-notes.md").read_text(encoding="utf-8")
+        self.assertIn("vulkan-1.dll", notes)
         self.assertIn("{{VERSION}}", notes)
         for device in ("Windows 使用说明", "Linux 使用说明", "macOS 使用说明", "SHA256SUMS.txt"):
             self.assertIn(device, notes)
