@@ -85,6 +85,9 @@ jobs:
           # 关联脚本放到便携包根目录（与 mpv.exe 同级，双击即可）
           cp packaging/associate.ps1 packaging/associate.bat "$WIN_DIR/"
 
+          # 生成发布说明（把模板里的 {{VERSION}} 替换成 tag/分支名）
+          sed "s/{{VERSION}}/${VERSION}/g" packaging/release-notes.md > dist/RELEASE_NOTES.md
+
           cd dist
           zip -qr "mpv-emo-config-unix-${VERSION}.zip" "mpv-emo-config-${VERSION}/"
           zip -qr "mpv-emo-windows-${VERSION}.zip" "mpv-emo-windows-${VERSION}/"
@@ -104,10 +107,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: mpv-Emo ${{ github.ref_name }}
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/mpv-emo-*.zip
             dist/SHA256SUMS.txt
-          generate_release_notes: true
 
   verify-package:
     name: 冒烟验证打包产物 (ubuntu)

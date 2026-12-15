@@ -87,6 +87,16 @@ class ReleaseWorkflowContract(unittest.TestCase):
         self.assertIn("associate.ps1 -Uninstall", self.text.replace("& $assocPs1 -Uninstall", "associate.ps1 -Uninstall"))
         self.assertIn("mpv-icon.ico", self.text)
 
+    def test_release_notes_template(self):
+        notes = (PACKAGING / "release-notes.md").read_text(encoding="utf-8")
+        self.assertIn("{{VERSION}}", notes)
+        for device in ("Windows 使用说明", "Linux 使用说明", "macOS 使用说明", "SHA256SUMS.txt"):
+            self.assertIn(device, notes)
+        self.assertIn("associate.bat", notes)
+        self.assertIn("install.sh", notes)
+        self.assertIn("release-notes.md", self.text, "release.yml 未使用发布说明模板")
+        self.assertIn("body_path: dist/RELEASE_NOTES.md", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()
