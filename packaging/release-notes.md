@@ -79,7 +79,7 @@ Write-Host "SHA256 校验通过"
 - **交互式安装器**：`install.sh`（Linux / macOS）与 `install.bat` / `install.ps1`（Windows），支持备份旧配置、`deploy.py --prepare`、在线媒体 venv 重建。
 - **Windows 文件关联**：新增 `associate.bat` / `associate.ps1`，登记 46 个音视频与播放列表扩展名到打开方式 / 默认应用，支持 `-Extensions`、`-MpvExe`、`-DryRun`、`-Uninstall`、`-Machine`。
 - **`deploy.py`**：新增 `--rebuild-venv`（按平台重建 `online-media/runtime` 并回写 manifest 架构）；Windows `AMD64` 归一化为 `x86_64`；补上 `online-media/requirements.txt`；便携包旁 `mpv.exe` 自动识别。
-- **配置兼容修复**：`platform.conf` 的 `gpu-context` 改为 `auto`，修复 Windows / macOS 解析 `waylandvk` 时报 `Option gpu-context: 'waylandvk' isn't supported`。
+- **配置兼容修复**：`platform.conf` 的 `gpu-context` 改为 `auto`，修复 Windows / macOS 解析 `waylandvk` 时报 `Option gpu-context: 'waylandvk' isn't supported`；`[platform-windows]` 新增 `title-bar=no`，去掉 Windows 原生标题栏，最小化/最大化/关闭由 uosc 顶栏按钮提供。
 - **WebUI 降级**：`simple-mpv-webui` 在缺少 LuaSocket 的 mpv 构建上禁用并告警，不再抛 `Lua error: module 'socket' not found`。
 - **功能与文档**：在线媒体与字幕翻译、六页展示文档、Python 测试层（108+ 用例）。
 
