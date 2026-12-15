@@ -13,3 +13,7 @@ archive/** -text
 *.exe binary
 *.dll binary
 *.jar binary
+
+# Windows 批处理 / PowerShell 脚本固定 CRLF 检出（cmd 与 PowerShell 5.1 对行尾敏感）
+*.bat text eol=crlf
+*.ps1 text eol=crlf
