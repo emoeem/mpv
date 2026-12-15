@@ -1080,19 +1080,36 @@ mpv --force-window=yes
 ### Windows（安装器已过 CI，真机待实测）
 
 ```powershell
-# 1. mpv：winget install mpv.mpv（或把 mpv.exe 放进 PATH）
-mpv --version
-mpv --hwdec=help        # 期望看到 d3d11va / dxva2，真机无法代你确认
+# 1. 解压 mpv-emo-windows-<版本>.zip 后直接双击 mpv.exe 即可播放（自带 mpv.exe +
+#    portable_config/，mpv 便携模式自动加载）。需要装到 %APPDATA%\mpv 时运行
+#    portable_config\install.bat（会同时询问是否注册文件关联）。
 
-# 2. 从 Release 下载 windows 包解包，双击 install.bat
-#    或命令行：powershell -ExecutionPolicy Bypass -File install.ps1
+# 2. 设置文件关联（打开方式 / 默认应用）：双击包根的 associate.bat，或
+powershell -ExecutionPolicy Bypass -File associate.ps1
+#    撤销：associate.bat -Uninstall   只预览不写注册表：associate.ps1 -DryRun
+#    默认只写当前用户 HKCU（无需管理员）；-Machine 写 HKLM（需管理员）
 
 # 3. 手动路径（不用安装器时）：
+mpv --version
+mpv --hwdec=help        # 期望看到 d3d11va / dxva2，真机无法代你确认
 cd $env:APPDATA\mpv
 py -3 deploy.py --check --fonts-dir "$env:LOCALAPPDATA\Microsoft\Windows\Fonts\MFGA"
 # venv 一条命令重建（install.bat 内部也是调它）：
 py -3 deploy.py --prepare --rebuild-venv --skip-fonts
 ```
+
+文件关联说明：
+
+- `associate.ps1` 为 `.mkv` / `.mp4` / `.mp3` / `.flac` 等 46 个音视频与播放列表
+  扩展名写 ProgID（`mpv-emo.<ext>`）、`OpenWithProgids`、`Applications\mpv.exe`
+  与 `Capabilities`（登记到“设置 -> 默认应用”的 `mpv-Emo` 条目），可用
+  `-Extensions ".mkv",".mp4"` 自定义范围。
+- **Windows 10/11 用 UserChoice 哈希保护默认程序，脚本无法静默改默认**：注册后会自动
+  打开“默认应用”设置页（`ms-settings:defaultapps?registeredAppUser=mpv-Emo`），
+  在 `mpv-Emo` 里逐个点选，或对媒体文件右键 -> 打开方式 -> 选择其他应用 ->
+  mpv-Emo -> 始终使用。这一步必须由用户点一次，这是系统限制。
+- 关联指向的是当前解压位置的 `mpv.exe`；如果挪动了便携包目录，重新运行一次
+  `associate.bat` 即可（先 `-Uninstall` 再注册，或直接再注册覆盖）。
 
 注意三点：
 

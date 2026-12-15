@@ -6,6 +6,10 @@
 - Windows 安装版：`%APPDATA%/mpv/`
 - Windows 便携版：mpv.exe 同目录下 `portable_config/`
 
+Windows 便携包：解压后直接双击 `mpv.exe`；需要文件关联（打开方式 / 默认应用）时双击包根的
+`associate.bat`，按提示到“默认应用”里给 `mpv-Emo` 点一次默认（Windows 10/11 的
+UserChoice 保护不允许脚本静默改默认）；撤销用 `associate.bat -Uninstall`。
+
 ## 1. 依赖自检
 
 ```bash

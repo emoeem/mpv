@@ -57,6 +57,9 @@ jobs:
           cp packaging/install.sh "dist/mpv-emo-config-${VERSION}/install.sh"
           cp packaging/install.bat "dist/mpv-emo-config-${VERSION}/install.bat"
           cp packaging/install.ps1 "dist/mpv-emo-config-${VERSION}/install.ps1"
+          # Windows 文件关联注册脚本（打开方式 / 默认应用）
+          cp packaging/associate.ps1 "dist/mpv-emo-config-${VERSION}/associate.ps1"
+          cp packaging/associate.bat "dist/mpv-emo-config-${VERSION}/associate.bat"
 
           # ---- Windows 完整便携包：上游 mpv.exe + portable_config ----
           MPV_URL=$(curl -fsSL https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest \
@@ -71,10 +74,13 @@ jobs:
           mkdir -p "$WIN_DIR"
           cp mpv-win/mpv.exe mpv-win/mpv.com "$WIN_DIR/"
           cp mpv-win/d3dcompiler_43.dll "$WIN_DIR/"
+          cp mpv-win/installer/mpv-icon.ico "$WIN_DIR/mpv-icon.ico"
           mkdir -p "$WIN_DIR/mpv"
           cp mpv-win/mpv/fonts.conf "$WIN_DIR/mpv/"
           # portable_config = mpv 便携模式自动加载的配置目录
           cp -a "dist/mpv-emo-config-${VERSION}" "$WIN_DIR/portable_config"
+          # 关联脚本放到便携包根目录（与 mpv.exe 同级，双击即可）
+          cp packaging/associate.ps1 packaging/associate.bat "$WIN_DIR/"
 
           cd dist
           zip -qr "mpv-emo-config-unix-${VERSION}.zip" "mpv-emo-config-${VERSION}/"
@@ -129,6 +135,8 @@ jobs:
           test -f "$PKG_DIR/install.sh"
           test -f "$PKG_DIR/install.bat"
           test -f "$PKG_DIR/install.ps1"
+          test -f "$PKG_DIR/associate.ps1"
+          test -f "$PKG_DIR/associate.bat"
           test -f "$PKG_DIR/deploy.py"
           test -f "$PKG_DIR/mpv.conf"
           CONFIG_DIR="$PWD/$PKG_DIR" bash "$PKG_DIR/tests/integration/mpv-smoke.sh" mpv
@@ -178,3 +186,28 @@ jobs:
           # 交互安装器语法可被解析（不实际安装）
           & cmd /c "call `"$(Join-Path $configDir 'install.bat')`" --help-selftest" | Out-Host
           if ($LASTEXITCODE -ne 0) { throw "install.bat 语法校验失败" }
+          # 文件关联脚本：语法自检 -> DryRun -> 实际注册 HKCU -> 断言 -> 撤销
+          $assocPs1 = Join-Path $pkgDir 'associate.ps1'
+          $assocBat = Join-Path $pkgDir 'associate.bat'
+          if (-not (Test-Path $assocPs1)) { throw "包内缺少 associate.ps1" }
+          if (-not (Test-Path $assocBat)) { throw "包内缺少 associate.bat" }
+          & $assocPs1 -DryRun -NoOpenSettings -MpvExe $mpvExe | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "associate.ps1 -DryRun 失败" }
+          & $assocPs1 -NoOpenSettings -MpvExe $mpvExe | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "associate.ps1 注册失败" }
+          foreach ($k in @(
+              'HKCU:\Software\Classes\mpv-emo.mkv',
+              'HKCU:\Software\Classes\mpv-emo.mp4',
+              'HKCU:\Software\Classes\Applications\mpv.exe',
+              'HKCU:\Software\Clients\Media\mpv-Emo\Capabilities\FileAssociations',
+              'HKCU:\Software\RegisteredApplications'
+          )) {
+            if (-not (Test-Path -LiteralPath $k)) { throw "注册后缺少注册表键: $k" }
+          }
+          $openCmd = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Classes\mpv-emo.mkv\shell\open\command').'(default)'
+          if ($openCmd -notlike "*$mpvExe*") { throw "open command 未指向自带 mpv.exe: $openCmd" }
+          & cmd /c "call `"$assocBat`" --help-selftest" | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "associate.bat 语法校验失败" }
+          & $assocPs1 -Uninstall -NoOpenSettings | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "associate.ps1 -Uninstall 失败" }
+          if (Test-Path -LiteralPath 'HKCU:\Software\Classes\mpv-emo.mkv') { throw "卸载后 ProgID 仍存在" }

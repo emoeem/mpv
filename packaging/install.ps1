@@ -11,8 +11,9 @@ param(
     [string]$Dir = "",
     [switch]$Check,
     [switch]$SkipVenv,
-    [switch]$All,         # 全部默认项直装，不询问
-    [switch]$HelpSelftest # 仅做 syntax/环境校验（CI 用），不做任何安装动作
+    [switch]$All,          # 全部默认项直装，不询问
+    [switch]$SkipAssociate, # 跳过文件关联注册
+    [switch]$HelpSelftest  # 仅做 syntax/环境校验（CI 用），不做任何安装动作
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,7 +68,15 @@ Write-Host ("  python: " + (& python --version))
 # ---- 备份并复制 ------------------------------------------------------------
 Show-Hr
 Write-Host "[2/4] 复制配置到 $Dir"
-if ((Test-Path $Dir) -and (Get-ChildItem $Dir -Force | Select-Object -First 1)) {
+$sameDir = $false
+if (Test-Path $Dir) {
+    try {
+        $sameDir = ((Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\') -ieq (Resolve-Path -LiteralPath $Src).Path.TrimEnd('\'))
+    } catch { $sameDir = $false }
+}
+if ($sameDir) {
+    Write-Host "  源目录与目标目录相同（便携包 portable_config），跳过复制。"
+} elseif ((Test-Path $Dir) -and (Get-ChildItem $Dir -Force | Select-Object -First 1)) {
     $backup = Join-Path $Dir ("install-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     Write-Host "  目标目录非空，先备份既有文件 → $backup"
@@ -75,11 +84,12 @@ if ((Test-Path $Dir) -and (Get-ChildItem $Dir -Force | Select-Object -First 1)) 
         $_.Name -notin @("install.bat", "install.sh", "install.ps1") -and $_.Name -notlike "install-backup-*"
     } | Copy-Item -Destination $backup -Recurse -Force -ErrorAction SilentlyContinue
 }
-New-Item -ItemType Directory -Path $Dir -Force | Out-Null
-
-$exclude = @("install.bat", "install.sh", "install.ps1")
-Get-ChildItem $Src -Force | Where-Object { $_.Name -notin $exclude } | ForEach-Object {
-    Copy-Item $_.FullName -Destination $Dir -Recurse -Force
+if (-not $sameDir) {
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    $exclude = @("install.bat", "install.sh", "install.ps1")
+    Get-ChildItem $Src -Force | Where-Object { $_.Name -notin $exclude } | ForEach-Object {
+        Copy-Item $_.FullName -Destination $Dir -Recurse -Force
+    }
 }
 Write-Host "  完成。"
 
@@ -107,7 +117,31 @@ if (-not $SkipVenv) {
 }
 
 Show-Hr
+if (-not $SkipAssociate) {
+    $assocScript = Join-Path $Src "associate.ps1"
+    $bundleMpv = Join-Path (Split-Path -Parent $Src) "mpv.exe"
+    if (Test-Path -LiteralPath $assocScript) {
+        $doAssoc = $true
+        if (-not $All) {
+            $answer = Read-Host "是否注册 Windows 文件关联（把 mpv-Emo 加入打开方式/默认应用）? [Y/n]"
+            if ($answer -match '^[nN]') { $doAssoc = $false }
+        }
+        if ($doAssoc) {
+            if (Test-Path -LiteralPath $bundleMpv) {
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $assocScript -MpvExe $bundleMpv
+            } else {
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $assocScript
+            }
+        } else {
+            Write-Host "跳过文件关联（后续可双击 associate.bat 或运行 associate.ps1）"
+        }
+    }
+}
+Show-Hr
 Write-Host "完成。最终自检："
 & python (Join-Path $Dir "deploy.py") --check
 Show-Hr
 Write-Host "启动: mpv --force-window=yes"
+if (-not $SkipAssociate) {
+    Write-Host "文件关联: 双击 associate.bat（撤销: associate.bat -Uninstall）"
+}
